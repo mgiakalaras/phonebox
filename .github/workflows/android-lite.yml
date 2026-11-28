@@ -22,8 +22,20 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.LITE_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Add the LITE_KEYSTORE_B64 and LITE_KEYSTORE_PASSWORD secrets (android-lite/README.md, Signing): without a fixed key, new APKs cannot be installed over old ones."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/lite.jks"
+          echo "LITE_KEYSTORE=$RUNNER_TEMP/lite.jks" >> "$GITHUB_ENV"
       - name: Build
         working-directory: android-lite
+        env:
+          LITE_KEYSTORE_PASSWORD: ${{ secrets.LITE_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --console=plain

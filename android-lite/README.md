@@ -45,6 +45,16 @@ boot, pair again, forget the computer.
 - Weather uses HTTPS with extra root certificates KitKat lacks, and falls back to plain HTTP if the device can't
   do TLS with the service (only the place's coordinates are sent).
 
+## Signing
+
+Every APK must be signed with the same key, or Android refuses to install it over the previous version. The key is
+kept out of the repository, in two GitHub secrets (Settings › Secrets and variables › Actions):
+
+- `LITE_KEYSTORE_B64`: the PKCS12 keystore (alias `lite`), base64-encoded
+- `LITE_KEYSTORE_PASSWORD`: its password (store and key)
+
+Keep a copy of the keystore somewhere safe: if it is lost, the next version needs one uninstall.
+
 ## Build
 
 ```sh

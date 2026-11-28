@@ -16,7 +16,26 @@ android {
         versionName = "0.2.0"
     }
 
+    // A fixed signing key (GitHub secrets LITE_KEYSTORE_B64 / LITE_KEYSTORE_PASSWORD, decoded by the workflow), so
+    // every new APK installs over the previous one and keeps the pairing. Without it each CI run would sign with a
+    // fresh debug key and Android would refuse the update.
+    val liteKeystore = System.getenv("LITE_KEYSTORE")
+    signingConfigs {
+        create("lite") {
+            if (liteKeystore != null) {
+                storeFile = file(liteKeystore)
+                storeType = "PKCS12"
+                storePassword = System.getenv("LITE_KEYSTORE_PASSWORD")
+                keyAlias = "lite"
+                keyPassword = System.getenv("LITE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (liteKeystore != null) signingConfig = signingConfigs.getByName("lite")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
