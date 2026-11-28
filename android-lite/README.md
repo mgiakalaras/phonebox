@@ -26,7 +26,7 @@ computer (Open-Meteo, fetched by the tablet).
 
 ## Install and pair
 
-1. Download `PhoneBoxLite.apk` (GitHub Actions artifact, or a `lite-v*` release) and install it on the device.
+1. Download `PhoneBoxLite.apk` from the latest `lite-v*` release and install it on the device.
    Turn on *Settings › Security › Unknown sources* first.
 2. On the computer: PhoneBox settings → turn on **Wi-Fi access** → **Pair a phone over Wi-Fi**.
 3. On the device, either open the pairing link ("Copy the link" and send it to yourself), paste it into Lite,

@@ -6,7 +6,6 @@ on:
     paths:
       - 'android-lite/**'
       - '.github/workflows/android-lite.yml'
-    tags: ['lite-v*']
   workflow_dispatch:
 
 permissions:
@@ -44,11 +43,17 @@ jobs:
         with:
           name: PhoneBoxLite-apk
           path: android-lite/PhoneBoxLite.apk
-      - name: Release (tags lite-v*)
-        if: startsWith(github.ref, 'refs/tags/lite-v')
+      - name: Release (once per version)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/android-lite' || github.ref == 'refs/heads/main')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" android-lite/PhoneBoxLite.apk \
-            --repo "$GITHUB_REPOSITORY" --title "PhoneBox Lite ${GITHUB_REF_NAME#lite-v}" \
-            --notes "Native panel for old Android tablets and phones (Android 4.4+). Install PhoneBoxLite.apk on the device (allow unknown sources), then pair over Wi-Fi."
+          v=$(grep -oP 'versionName = "\K[^"]+' android-lite/app/build.gradle.kts)
+          tag="lite-v$v"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag already released; bump versionName in android-lite/app/build.gradle.kts for a new release."
+            exit 0
+          fi
+          gh release create "$tag" android-lite/PhoneBoxLite.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PhoneBox Lite $v" \
+            --notes "Native panel for old Android tablets and phones (Android 4.4+). Download PhoneBoxLite.apk on the device and install it over the previous version (allow unknown sources the first time). New here? Pair over Wi-Fi from PhoneBox's settings on the computer."
