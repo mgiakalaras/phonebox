@@ -8,15 +8,19 @@ It talks to the **same desktop agent** over Wi-Fi. Nothing changes on the comput
 
 ## What it shows
 
-Four dashboards; swipe left or right to change:
+Five dashboards; swipe left or right to change:
 
 - **Overview**: clock and date, weather, CPU / GPU / RAM (with disks) / network with live charts, Now Playing
 - **Big Clock**: a clock as big as the screen, the date, the weather and the current song
 - **PC Monitor**: larger charts, every disk with free space, system details
 - **Music**: big album art and big previous / play-pause / next buttons
+- **AI**: the usage limits of your Claude / Codex subscriptions (with when they reset and whether you are ahead of an
+  even pace) and the coding sessions running on the computer
 
 Seven themes: Midnight, AMOLED Black, Nyx, Tech (HUD brackets, monospace), Cyberpunk (cut corners, neon),
-Terminal and Light. Themes are only colours and shapes drawn in code, so they cost no memory.
+Terminal and Light, each with its own background (HUD grid, synthwave floor, CRT scanlines, stars…). Backgrounds and
+themes are drawn in code, with no image files and nothing animated, so they cost almost nothing. Three sizes: Small,
+Normal, Large.
 
 **Night mode** (optional): between the hours you set, the panel switches to Big Clock with AMOLED Black and dims the
 screen, and goes back in the morning.
@@ -33,8 +37,8 @@ computer (Open-Meteo, fetched by the tablet).
    or type the address, port and code from the link (`h=`, `port=`, `c=`).
 4. Confirm that the 8-character check code matches the one on the computer.
 
-Tap the status line at the bottom (or long-press the clock) for the menu: theme, dashboard, night mode, start on
-boot, pair again, forget the computer.
+Tap the ⚙ at the bottom right (or the status line) for the menu: theme, dashboard, size, night mode, start on boot,
+pair again, forget the computer.
 
 ## Notes
 

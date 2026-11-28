@@ -15,6 +15,7 @@ final class WeatherIcon extends View {
     private final Paint sun = new Paint(Paint.ANTI_ALIAS_FLAG), moon = new Paint(Paint.ANTI_ALIAS_FLAG),
         cloud = new Paint(Paint.ANTI_ALIAS_FLAG), drop = new Paint(Paint.ANTI_ALIAS_FLAG), bolt = new Paint(Paint.ANTI_ALIAS_FLAG), cut = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
+    private final android.graphics.Path crescent = new android.graphics.Path(), cutter = new android.graphics.Path();
 
     private final int sizeDp;
 
@@ -90,9 +91,13 @@ final class WeatherIcon extends View {
                 c.drawLine(x1, y1, x2, y2, sun);
             }
         } else {
-            // a crescent: the moon minus an offset circle in the card colour
-            c.drawCircle(cx, cy, rad, moon);
-            c.drawCircle(cx + rad * 0.55f, cy - rad * 0.35f, rad * 0.85f, cut);
+            // a crescent: the moon minus an offset circle (a real cut-out, so the background shows through)
+            crescent.reset();
+            crescent.addCircle(cx, cy, rad, android.graphics.Path.Direction.CW);
+            cutter.reset();
+            cutter.addCircle(cx + rad * 0.55f, cy - rad * 0.35f, rad * 0.85f, android.graphics.Path.Direction.CW);
+            crescent.op(cutter, android.graphics.Path.Op.DIFFERENCE);
+            c.drawPath(crescent, moon);
         }
     }
 

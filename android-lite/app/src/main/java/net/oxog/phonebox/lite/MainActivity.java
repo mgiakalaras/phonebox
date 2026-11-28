@@ -37,18 +37,24 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * The panel. Four dashboards (swipe left/right): Overview, Big Clock, PC Monitor and Music; seven themes; an
- * optional night mode. Everything is built in code with framework views, and only the dashboard on screen exists,
+ * The panel. Five dashboards (swipe left/right): Overview, Big Clock, PC Monitor, Music and AI; seven themes with
+ * drawn backgrounds; three sizes; an optional night mode. Everything is built in code with framework views, and only the dashboard on screen exists,
  * so it runs light on Android 4.4 tablets with 1 GB of RAM.
  */
 public final class MainActivity extends Activity implements StreamClient.Listener {
     private static final long WEATHER_EVERY_MS = 15 * 60_000L;
-    static final int OVERVIEW = 0, CLOCK = 1, MONITOR = 2, MUSIC = 3;
-    static final String[] DASHBOARDS = { "Overview", "Big Clock", "PC Monitor", "Music" };
+    static final int OVERVIEW = 0, CLOCK = 1, MONITOR = 2, MUSIC = 3, AI = 4;
+    static final String[] DASHBOARDS = { "Overview", "Big Clock", "PC Monitor", "Music", "AI" };
+    static final String[] SIZES = { "Small", "Normal", "Large" };
+    static final float[] SCALES = { 0.76f, 0.88f, 1.0f };
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService web = Executors.newSingleThreadExecutor();
+    // media buttons get their own thread, so a slow request (album art, settings) never holds them up
+    private final ExecutorService controls = Executors.newSingleThreadExecutor();
+    private String flash; // a short message on the status line (e.g. a media button that failed)
+    private long flashUntil;
     private Agent agent;
     private StreamClient stream;
     private SharedPreferences ui;
@@ -72,6 +78,14 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private boolean online;
     private String offlineDetail = "Connecting…";
 
+    // AI dashboard: coding sessions (the stream's "work" event) and usage limits (/api/quotas)
+    private JSONArray sessionsData;
+    private boolean workSeen;
+    private JSONArray quotaData;
+    private String quotaMessage = "Loading…";
+    private long lastQuotaFetch;
+    private boolean quotaLoading;
+
     // media position, advanced locally between updates
     private long mediaPos, mediaDur, mediaAt;
     private boolean mediaPlaying, mediaPresent;
@@ -93,6 +107,9 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private Views.Dot dot;
     private View mediaButtons;
     private String clockSample = "00:00:00";
+    private AiViews.Limits limitsView;
+    private AiViews.Sessions sessionsView;
+    private TextView sessionsTitle;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -138,6 +155,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         super.onDestroy();
         io.shutdownNow();
         web.shutdownNow();
+        controls.shutdownNow();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
@@ -163,13 +181,19 @@ public final class MainActivity extends Activity implements StreamClient.Listene
 
     // ------------------------------------------------------------------ settings
 
-    private int dashboard() { return nightActive ? nightDashboard : ui.getInt("dash", OVERVIEW); }
+    private int dashboard() {
+        int d = nightActive ? nightDashboard : ui.getInt("dash", OVERVIEW);
+        return d >= 0 && d < DASHBOARDS.length ? d : OVERVIEW;
+    }
+
+    private int sizeIndex() { return Math.max(0, Math.min(SIZES.length - 1, ui.getInt("size", 1))); }
 
     private Theme theme() { return nightActive ? Theme.amoled() : Theme.byId(ui.getString("theme", "midnight")); }
 
     private void showDashboard(int d) {
         if (nightActive) nightDashboard = d; else ui.edit().putInt("dash", d).commit();
         build();
+        if (d == AI) fetchQuotas(false);
     }
 
     private boolean nightOn() { return ui.getBoolean("night", false); }
@@ -212,10 +236,14 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         mPlay = null;
         dot = null;
         mediaButtons = null;
+        limitsView = null;
+        sessionsView = null;
+        sessionsTitle = null;
     }
 
     private void build() {
         Views.use(theme());
+        Views.SCALE = SCALES[sizeIndex()];
         clearViews();
         applyBrightness();
         boolean land = getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT;
@@ -224,6 +252,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             case CLOCK: root = buildClock(land); break;
             case MONITOR: root = buildMonitor(land); break;
             case MUSIC: root = buildMusic(land); break;
+            case AI: root = buildAi(land); break;
             default: root = buildOverview(land); break;
         }
         getWindow().getDecorView().setBackgroundColor(Views.T.bg);
@@ -233,12 +262,13 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         renderStatus();
         if (lastState != null) renderState(lastState, false); else renderEmpty();
         if (artView != null && art != null) artView.setImageBitmap(art);
+        renderAi();
     }
 
     private LinearLayout page(Context c) {
         LinearLayout root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Views.T.bg);
+        root.setBackground(new Backdrop(c, Views.T));
         int gap = Views.dp(c, 12);
         root.setPadding(gap, gap, gap, gap);
         return root;
@@ -255,7 +285,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         p.setTextSize(100 * scaled);
         float w = p.measureText(sample);
         if (w <= 0) return maxSp;
-        return Math.min(maxSp, 100 * widthPx / w);
+        // Views.text multiplies by the size setting, so the fit is divided by it here
+        return Math.min(maxSp, 100 * widthPx / w / Views.SCALE);
     }
 
     private String clockPattern() {
@@ -321,7 +352,14 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         status.setTag(details ? "details" : null);
         row.addView(dot);
         row.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(new PageDots(c, DASHBOARDS.length, dashboard()));
+        AiViews.Gear gear = new AiViews.Gear(c);
+        gear.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showMenu(); }
+        });
+        row.addView(gear);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dl.leftMargin = Views.dp(c, 8);
+        row.addView(new PageDots(c, DASHBOARDS.length, dashboard()), dl);
         row.setOnLongClickListener(menuOnLongClick);
         row.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showMenu(); }
@@ -550,6 +588,81 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         return root;
     }
 
+    // --- AI: usage limits of the subscriptions and the coding sessions
+
+    private View buildAi(boolean land) {
+        Context c = this;
+        int gap = Views.dp(c, 12);
+        LinearLayout root = page(c);
+
+        LinearLayout limits = Views.card(c, "Usage limits");
+        limitsView = new AiViews.Limits(c);
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        ll.topMargin = Views.dp(c, 10);
+        limits.addView(limitsView, ll);
+
+        LinearLayout sessions = Views.card(c, null);
+        sessionsTitle = Views.text(c, 12, Views.T.title, true);
+        sessionsTitle.setText(Views.label("Sessions"));
+        sessions.addView(sessionsTitle);
+        sessionsView = new AiViews.Sessions(c);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        sl.topMargin = Views.dp(c, 10);
+        sessions.addView(sessionsView, sl);
+
+        if (land) {
+            LinearLayout body = Views.row(c, 0);
+            add(body, limits, 1f, true, gap);
+            add(body, sessions, 1.15f, true, 0);
+            add(root, body, 1, false, 0);
+        } else {
+            add(root, limits, 1f, false, gap);
+            add(root, sessions, 1.3f, false, 0);
+        }
+        root.addView(statusRow(c, false), wrap());
+        return root;
+    }
+
+    private void renderAi() {
+        if (limitsView != null) limitsView.set(quotaData, quotaMessage);
+        if (sessionsView != null) {
+            sessionsView.set(sessionsData, workSeen ? "No coding sessions right now" : "Waiting for the computer…");
+            int n = sessionsView.count(), active = sessionsView.busyCount();
+            sessionsTitle.setText(Views.label("Sessions") + (n > 0 ? "  ·  " + active + " active / " + n : ""));
+        }
+    }
+
+    private void fetchQuotas(boolean onlyIfStale) {
+        long now = System.currentTimeMillis();
+        if (quotaLoading || (onlyIfStale && now - lastQuotaFetch < 60_000)) return;
+        quotaLoading = true;
+        lastQuotaFetch = now;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                JSONArray got = null;
+                String msg;
+                try {
+                    JSONObject j = new JSONObject(agent.getText("/api/quotas"));
+                    got = j.optJSONArray("providers");
+                    msg = got == null || got.length() == 0
+                        ? "No subscriptions found. Sign in to Claude Code or Codex on the computer." : "";
+                } catch (Exception e) {
+                    msg = "Can't read the usage limits from the computer.";
+                }
+                final JSONArray data = got;
+                final String message = msg;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        quotaLoading = false;
+                        if (data != null) quotaData = data;
+                        quotaMessage = message;
+                        renderAi();
+                    }
+                });
+            }
+        });
+    }
+
     private View artBox(Context c) {
         FrameLayout box = new FrameLayout(c);
         box.setBackground(Views.rounded(c, Views.T.track, Math.min(10, Views.T.radiusDp)));
@@ -623,11 +736,30 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     }
 
     private void send(final String path) {
-        io.execute(new Runnable() {
-            @Override public void run() {
-                try { agent.post(path); } catch (Exception ignored) {}
-            }
-        });
+        try {
+            controls.execute(new Runnable() {
+                @Override public void run() {
+                    String problem = null;
+                    try {
+                        int code = agent.post(path);
+                        if (code == 400) problem = "The computer couldn't control the player (no app it can control?)";
+                        else if (code != 200) problem = "Media button: the computer answered HTTP " + code;
+                    } catch (Throwable e) {
+                        problem = "Media button failed: " + e.getClass().getSimpleName() + " " + String.valueOf(e.getMessage());
+                    }
+                    final String msg = problem;
+                    if (msg != null) main.post(new Runnable() { @Override public void run() { showFlash(msg); } });
+                }
+            });
+        } catch (RuntimeException e) {
+            showFlash("Media button failed: " + e);
+        }
+    }
+
+    private void showFlash(String msg) {
+        flash = msg;
+        flashUntil = System.currentTimeMillis() + 6000;
+        renderStatus();
     }
 
     /** A stats card: title, big value, a detail line, then a bar and/or a chart. */
@@ -697,6 +829,10 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             renderMediaTime();
             maybeRefreshWeather();
             checkNight();
+            if (dashboard() == AI) {
+                fetchQuotas(true);
+                if (sessionsView != null) sessionsView.invalidate(); // "working 3 m" keeps counting
+            }
             long now = System.currentTimeMillis();
             main.postDelayed(this, 1000 - (now % 1000) + 5);
         }
@@ -809,6 +945,15 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     // ------------------------------------------------------------------ live data
 
     @Override public void onEvent(String name, String data) {
+        if ("work".equals(name)) {
+            try {
+                sessionsData = new JSONObject(data).optJSONArray("sessions");
+                workSeen = true;
+                renderAi();
+            } catch (Exception ignored) {
+            }
+            return;
+        }
         if (!"state".equals(name)) return;
         try {
             JSONObject s = new JSONObject(data);
@@ -995,7 +1140,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                     byte[] bytes = agent.getBytes("/api/art?v=" + id, 4 * 1024 * 1024);
                     // big enough for the Music dashboard, still small for this device's memory
                     if (bytes != null) b = decode(bytes, Views.dp(MainActivity.this, 300));
-                } catch (Exception ignored) {
+                } catch (Throwable ignored) {
+                    // no picture this time; the next track tries again
                 }
                 final Bitmap got = b;
                 main.post(new Runnable() {
@@ -1025,6 +1171,11 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         if (status == null) return;
         dot.setColor(online ? Views.T.ok : Views.T.bad);
         if (!online) { status.setText(offlineDetail); return; }
+        if (flash != null && System.currentTimeMillis() < flashUntil) {
+            dot.setColor(Views.T.warm);
+            status.setText(flash);
+            return;
+        }
         StringBuilder sb = new StringBuilder(agent.pcName());
         if ("details".equals(status.getTag()) && lastState != null) {
             Double ms = num(lastState.optJSONObject("ping"), "ms");
@@ -1058,6 +1209,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         String[] items = {
             "Theme: " + Theme.byId(ui.getString("theme", "midnight")).name,
             "Dashboard: " + DASHBOARDS[dashboard()] + "  (or swipe left/right)",
+            "Size: " + SIZES[sizeIndex()],
             nightOn() ? "Night mode: " + hh(nightFrom()) + " – " + hh(nightTo()) + " (tap to change)" : "Night mode: off (tap to set)",
             boot ? "Start on boot: on" : "Start on boot: off",
             "Connected to " + agent.pcName() + " (" + agent.currentHost() + ")",
@@ -1070,10 +1222,11 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                 switch (which) {
                     case 0: pickTheme(); break;
                     case 1: pickDashboard(); break;
-                    case 2: pickNight(); break;
-                    case 3: ui.edit().putBoolean("boot", !boot).commit(); break;
-                    case 5: startActivity(new Intent(MainActivity.this, PairActivity.class)); break;
-                    case 6: confirmForget(); break;
+                    case 2: pickSize(); break;
+                    case 3: pickNight(); break;
+                    case 4: ui.edit().putBoolean("boot", !boot).commit(); break;
+                    case 6: startActivity(new Intent(MainActivity.this, PairActivity.class)); break;
+                    case 7: confirmForget(); break;
                     default: break;
                 }
             }
@@ -1103,6 +1256,16 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             @Override public void onClick(DialogInterface d, int which) {
                 d.dismiss();
                 showDashboard(which);
+            }
+        }).setOnDismissListener(backToFullScreen).show();
+    }
+
+    private void pickSize() {
+        dialog().setTitle("Size").setSingleChoiceItems(SIZES, sizeIndex(), new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) {
+                ui.edit().putInt("size", which).commit();
+                d.dismiss();
+                build();
             }
         }).setOnDismissListener(backToFullScreen).show();
     }

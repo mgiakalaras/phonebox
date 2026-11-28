@@ -17,6 +17,9 @@ final class Theme {
     int style = ROUND;
     boolean mono, dark = true, upperValues;
     String labelPrefix = "";
+    /** Cards are slightly see-through so the background shows (255 = solid). */
+    int cardAlpha = 0xD8;
+    int backdrop = Backdrop.GLOW;
 
     private Theme(String id, String name) { this.id = id; this.name = name; }
 
@@ -42,6 +45,8 @@ final class Theme {
             .colors(0xFF000000, 0xFF080808, 0xFF1A1A1A, 0xFFC8C8C8, 0xFF666666)
             .accents(0xFF2B8FBF, 0xFF8064C8, 0xFF2AA67A, 0xFFC99A1E, 0xFFC25A92);
         amoled.button = 0xFF2A2A2A;
+        amoled.cardAlpha = 0xFF;
+        amoled.backdrop = Backdrop.NONE;
         amoled.buttonText = 0xFFC8C8C8;
 
         Theme nyx = new Theme("nyx", "Nyx")
@@ -53,6 +58,8 @@ final class Theme {
         nyx.borderDp = 1;
         nyx.button = 0xFFC084FC;
         nyx.buttonText = 0xFF0A0612;
+        nyx.backdrop = Backdrop.STARS;
+        nyx.cardAlpha = 0xC8;
 
         Theme tech = new Theme("tech", "Tech")
             .colors(0xFF04070C, 0xFF08111D, 0xFF12243A, 0xFFD6F4FF, 0xFF5E86A3)
@@ -66,6 +73,8 @@ final class Theme {
         tech.labelPrefix = "// ";
         tech.button = 0xFF00E5FF;
         tech.buttonText = 0xFF04070C;
+        tech.backdrop = Backdrop.GRID;
+        tech.cardAlpha = 0xD0;
 
         Theme cyber = new Theme("cyberpunk", "Cyberpunk")
             .colors(0xFF0A0A0F, 0xFF14101C, 0xFF2C2238, 0xFFF4F4F4, 0xFFA593B8)
@@ -80,6 +89,8 @@ final class Theme {
         cyber.labelPrefix = "■ ";
         cyber.button = 0xFFFCEE0A;
         cyber.buttonText = 0xFF0A0A0F;
+        cyber.backdrop = Backdrop.SYNTH;
+        cyber.cardAlpha = 0xD0;
 
         Theme terminal = new Theme("terminal", "Terminal")
             .colors(0xFF000000, 0xFF010801, 0xFF0D260D, 0xFF33FF66, 0xFF1C9940)
@@ -92,6 +103,8 @@ final class Theme {
         terminal.button = 0xFF0D260D;
         terminal.buttonText = 0xFF33FF66;
         terminal.ok = 0xFF33FF66;
+        terminal.backdrop = Backdrop.SCANLINES;
+        terminal.cardAlpha = 0xE0;
 
         Theme light = new Theme("light", "Light")
             .colors(0xFFEEF1F5, 0xFFFFFFFF, 0xFFDDE3EA, 0xFF111827, 0xFF5B6576)
@@ -99,6 +112,8 @@ final class Theme {
         light.dark = false;
         light.border = 0xFFDDE3EA;
         light.borderDp = 1;
+        light.cardAlpha = 0xE8;
+        light.backdrop = Backdrop.SOFT;
 
         return new Theme[] { midnight, amoled, nyx, tech, cyber, terminal, light };
     }

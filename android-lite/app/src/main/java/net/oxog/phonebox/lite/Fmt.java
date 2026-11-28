@@ -41,5 +41,31 @@ final class Fmt {
         return m + " m";
     }
 
+    /** "now", "5 m", "2 h", "3 d": how long ago a time in ms was. */
+    static String ago(long thenMs, long nowMs) {
+        long s = Math.max(0, (nowMs - thenMs) / 1000);
+        if (s < 60) return "now";
+        if (s < 3600) return (s / 60) + " m";
+        if (s < 86400) return (s / 3600) + " h";
+        return (s / 86400) + " d";
+    }
+
+    /** "in 45 m", "in 2 h 10 m", "in 3 d 4 h": time until a moment in ms. */
+    static String until(long atMs, long nowMs) {
+        long s = Math.max(0, (atMs - nowMs) / 1000);
+        long d = s / 86400, h = (s % 86400) / 3600, m = (s % 3600) / 60;
+        if (d > 0) return "in " + d + " d " + h + " h";
+        if (h > 0) return "in " + h + " h " + m + " m";
+        return "in " + Math.max(1, m) + " m";
+    }
+
+    /** "950", "12.3k", "1.2M" tokens. */
+    static String tokens(long n) {
+        if (n >= 1_000_000) return String.format(Locale.US, "%.1fM", n / 1e6);
+        if (n >= 10_000) return String.format(Locale.US, "%.0fk", n / 1e3);
+        if (n >= 1_000) return String.format(Locale.US, "%.1fk", n / 1e3);
+        return String.valueOf(n);
+    }
+
     static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 }

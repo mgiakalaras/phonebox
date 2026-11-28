@@ -29,6 +29,9 @@ final class Views {
 
     static Theme T = Theme.ALL[0];
 
+    /** The size setting (Small / Normal / Large): scales every size on the panel. */
+    static float SCALE = 0.88f;
+
     // the current theme's colours, for code that only needs a colour
     static int BG, CARD, TRACK, TEXT, MUTED, BAD;
 
@@ -40,6 +43,11 @@ final class Views {
     }
 
     static int dp(Context c, float v) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v * SCALE, c.getResources().getDisplayMetrics()));
+    }
+
+    /** Unscaled dp, for things that must not shrink (touch targets in the pairing screen). */
+    static int dpRaw(Context c, float v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, c.getResources().getDisplayMetrics()));
     }
 
@@ -54,9 +62,16 @@ final class Views {
         return Typeface.create(T.mono ? "monospace" : "sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL);
     }
 
+    /**
+     * Old Android has no bold monospace font and fakes it, which smears small text; monospace themes use bold only
+     * for large text.
+     */
+    static boolean boldOk(float sp, boolean bold) { return bold && (!T.mono || sp * SCALE >= 20); }
+
     static TextView text(Context c, float sp, int color, boolean bold) {
         TextView t = new TextView(c);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        bold = boldOk(sp, bold);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * SCALE);
         t.setTextColor(color);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -102,7 +117,7 @@ final class Views {
 
         CardDrawable(Context c, Theme theme) {
             t = theme;
-            fill.setColor(t.card);
+            fill.setColor((t.card & 0x00FFFFFF) | (t.cardAlpha << 24));
             radius = dp(c, t.radiusDp);
             bw = t.borderDp > 0 ? Math.max(1, dp(c, t.borderDp)) : 0;
             bracket = dp(c, 16);
@@ -263,8 +278,8 @@ final class Views {
         DiskBars(Context c, float textSp, int maxRows) {
             super(c);
             this.maxRows = maxRows;
-            float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSp, c.getResources().getDisplayMetrics());
-            label.setTextSize(px); label.setColor(T.text); label.setTypeface(face(true));
+            float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSp * SCALE, c.getResources().getDisplayMetrics());
+            label.setTextSize(px); label.setColor(T.text); label.setTypeface(face(boldOk(textSp, true)));
             pct.setTextSize(px); pct.setColor(T.muted); pct.setTypeface(face(false)); pct.setTextAlign(Paint.Align.RIGHT);
             track.setColor(T.track);
             fill.setColor(T.ram);
