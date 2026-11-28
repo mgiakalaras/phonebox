@@ -8,10 +8,21 @@ It talks to the **same desktop agent** over Wi-Fi. Nothing changes on the comput
 
 ## What it shows
 
-- **Clock and date** (12/24 h and seconds follow the computer's display settings)
-- **Weather** for the place set on the computer (Open-Meteo, fetched by the tablet)
-- **PC stats**: CPU, GPU, RAM and network with live charts; ping, uptime and disks on the status line
-- **Now Playing** with album art, progress and previous / play-pause / next
+Four dashboards; swipe left or right to change:
+
+- **Overview**: clock and date, weather, CPU / GPU / RAM (with disks) / network with live charts, Now Playing
+- **Big Clock**: a clock as big as the screen, the date, the weather and the current song
+- **PC Monitor**: larger charts, every disk with free space, system details
+- **Music**: big album art and big previous / play-pause / next buttons
+
+Seven themes: Midnight, AMOLED Black, Nyx, Tech (HUD brackets, monospace), Cyberpunk (cut corners, neon),
+Terminal and Light. Themes are only colours and shapes drawn in code, so they cost no memory.
+
+**Night mode** (optional): between the hours you set, the panel switches to Big Clock with AMOLED Black and dims the
+screen, and goes back in the morning.
+
+The clock's 12/24 h and seconds follow the computer's display settings; the weather is for the place set on the
+computer (Open-Meteo, fetched by the tablet).
 
 ## Install and pair
 
@@ -22,8 +33,8 @@ It talks to the **same desktop agent** over Wi-Fi. Nothing changes on the comput
    or type the address, port and code from the link (`h=`, `port=`, `c=`).
 4. Confirm that the 8-character check code matches the one on the computer.
 
-Tap the status line at the bottom (or long-press the clock) for the menu: start on boot, pair again, forget the
-computer.
+Tap the status line at the bottom (or long-press the clock) for the menu: theme, dashboard, night mode, start on
+boot, pair again, forget the computer.
 
 ## Notes
 

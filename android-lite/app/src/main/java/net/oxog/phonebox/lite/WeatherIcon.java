@@ -16,24 +16,31 @@ final class WeatherIcon extends View {
         cloud = new Paint(Paint.ANTI_ALIAS_FLAG), drop = new Paint(Paint.ANTI_ALIAS_FLAG), bolt = new Paint(Paint.ANTI_ALIAS_FLAG), cut = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
 
-    WeatherIcon(Context c) {
+    private final int sizeDp;
+
+    WeatherIcon(Context c, int sizeDp) {
         super(c);
-        sun.setColor(0xFFFBBF24);
-        moon.setColor(0xFFCBD5E1);
-        cloud.setColor(0xFFCBD5E1);
-        drop.setColor(0xFF38BDF8);
+        this.sizeDp = sizeDp;
+        Theme t = Views.T;
+        sun.setColor(t.down);
+        moon.setColor(t.text);
+        cloud.setColor(Views.alpha(t.text, 0.85f));
+        drop.setColor(t.cpu);
         drop.setStrokeCap(Paint.Cap.ROUND);
-        bolt.setColor(0xFFFACC15);
+        bolt.setColor(t.down);
         bolt.setStrokeCap(Paint.Cap.ROUND);
-        cut.setColor(Views.CARD);
+        cut.setColor(t.card);
     }
+
+    /** The crescent moon is cut with the colour behind the icon. */
+    void behind(int color) { cut.setColor(color); invalidate(); }
 
     void set(int kind, boolean day) {
         if (kind != this.kind || day != this.day) { this.kind = kind; this.day = day; invalidate(); }
     }
 
     @Override protected void onMeasure(int w, int h) {
-        int s = Views.dp(getContext(), 72);
+        int s = Views.dp(getContext(), sizeDp);
         setMeasuredDimension(resolveSize(s, w), resolveSize(s, h));
     }
 

@@ -9,10 +9,14 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -24,17 +28,23 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * The panel: clock, weather, CPU / GPU / RAM / network and Now Playing from the paired computer's agent.
- * Everything is built in code with framework views so it runs light on Android 4.4 tablets with 1 GB of RAM.
+ * The panel. Four dashboards (swipe left/right): Overview, Big Clock, PC Monitor and Music; seven themes; an
+ * optional night mode. Everything is built in code with framework views, and only the dashboard on screen exists,
+ * so it runs light on Android 4.4 tablets with 1 GB of RAM.
  */
 public final class MainActivity extends Activity implements StreamClient.Listener {
     private static final long WEATHER_EVERY_MS = 15 * 60_000L;
+    static final int OVERVIEW = 0, CLOCK = 1, MONITOR = 2, MUSIC = 3;
+    static final String[] DASHBOARDS = { "Overview", "Big Clock", "PC Monitor", "Music" };
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -42,6 +52,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private Agent agent;
     private StreamClient stream;
     private SharedPreferences ui;
+    private GestureDetector swipe;
 
     // settings from the computer (/api/config)
     private long cfgVersion = -1;
@@ -50,11 +61,12 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private String city = "";
     private double lat = Double.NaN, lon = Double.NaN;
 
-    // last data, kept across rebuilds (rotation)
+    // data, kept across rebuilds (rotation, theme and dashboard changes)
     private JSONObject lastState;
+    private final History hCpu = new History(), hGpu = new History(), hRam = new History(), hNet = new History();
     private Weather.Now weather;
-    private boolean weatherFailed;
-    private long weatherFor; // hash of lat/lon the forecast belongs to
+    private boolean weatherFailed, weatherLoading;
+    private long weatherFor, lastWeatherTry;
     private Bitmap art;
     private int artId = -1;
     private boolean online;
@@ -64,16 +76,23 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private long mediaPos, mediaDur, mediaAt;
     private boolean mediaPlaying, mediaPresent;
 
-    // views
-    private TextView clock, date, wxTemp, wxDesc, wxRange, wxFeels, status;
+    // night mode
+    private boolean nightActive;
+    private boolean nightSkipped; // the user left night mode for this night (by choosing a theme)
+    private int nightDashboard = CLOCK;
+
+    // views of the dashboard on screen (null when it doesn't have them)
+    private TextView clock, date, wxTemp, wxDesc, wxRange, wxFeels, status, sysInfo, miniClock;
     private WeatherIcon wxIcon;
     private Tile cpu, gpu, ram, net;
+    private Views.DiskBars disks;
     private ImageView artView;
     private TextView mTitle, mArtist, mTime;
     private Views.Meter mProgress;
     private Views.MediaButton mPlay;
     private Views.Dot dot;
-    private LinearLayout mediaButtons;
+    private View mediaButtons;
+    private String clockSample = "00:00:00";
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -86,6 +105,16 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             return;
         }
         stream = new StreamClient(agent, this);
+        swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
+                if (a == null || b == null) return false;
+                float dx = b.getX() - a.getX(), dy = b.getY() - a.getY();
+                if (Math.abs(dx) < Views.dp(MainActivity.this, 90) || Math.abs(dx) < Math.abs(dy) * 1.5f) return false;
+                showDashboard((dashboard() + (dx < 0 ? 1 : DASHBOARDS.length - 1)) % DASHBOARDS.length);
+                return true;
+            }
+        });
+        nightActive = isNightNow();
         build();
     }
 
@@ -111,6 +140,11 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         web.shutdownNow();
     }
 
+    @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (swipe != null) swipe.onTouchEvent(ev);
+        return super.dispatchTouchEvent(ev);
+    }
+
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) immersive();
@@ -127,70 +161,214 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
 
+    // ------------------------------------------------------------------ settings
+
+    private int dashboard() { return nightActive ? nightDashboard : ui.getInt("dash", OVERVIEW); }
+
+    private Theme theme() { return nightActive ? Theme.amoled() : Theme.byId(ui.getString("theme", "midnight")); }
+
+    private void showDashboard(int d) {
+        if (nightActive) nightDashboard = d; else ui.edit().putInt("dash", d).commit();
+        build();
+    }
+
+    private boolean nightOn() { return ui.getBoolean("night", false); }
+    private int nightFrom() { return ui.getInt("nightFrom", 23); }
+    private int nightTo() { return ui.getInt("nightTo", 7); }
+
+    private boolean isNightNow() {
+        if (!nightOn()) return false;
+        int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY), from = nightFrom(), to = nightTo();
+        if (from == to) return false;
+        return from < to ? (h >= from && h < to) : (h >= from || h < to);
+    }
+
+    private void checkNight() {
+        boolean night = isNightNow();
+        if (!night) nightSkipped = false;
+        boolean n = night && !nightSkipped;
+        if (n == nightActive) return;
+        nightActive = n;
+        nightDashboard = CLOCK;
+        build();
+    }
+
+    private void applyBrightness() {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = nightActive ? 0.04f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        getWindow().setAttributes(lp);
+    }
+
     // ------------------------------------------------------------------ layout
 
-    private void build() {
-        Context c = this;
-        boolean land = getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT;
-        int gap = Views.dp(c, 12);
+    private void clearViews() {
+        clock = date = wxTemp = wxDesc = wxRange = wxFeels = status = sysInfo = miniClock = null;
+        wxIcon = null;
+        cpu = gpu = ram = net = null;
+        disks = null;
+        artView = null;
+        mTitle = mArtist = mTime = null;
+        mProgress = null;
+        mPlay = null;
+        dot = null;
+        mediaButtons = null;
+    }
 
+    private void build() {
+        Views.use(theme());
+        clearViews();
+        applyBrightness();
+        boolean land = getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT;
+        View root;
+        switch (dashboard()) {
+            case CLOCK: root = buildClock(land); break;
+            case MONITOR: root = buildMonitor(land); break;
+            case MUSIC: root = buildMusic(land); break;
+            default: root = buildOverview(land); break;
+        }
+        getWindow().getDecorView().setBackgroundColor(Views.T.bg);
+        setContentView(root);
+        renderClock();
+        renderWeather();
+        renderStatus();
+        if (lastState != null) renderState(lastState, false); else renderEmpty();
+        if (artView != null && art != null) artView.setImageBitmap(art);
+    }
+
+    private LinearLayout page(Context c) {
         LinearLayout root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Views.BG);
+        root.setBackgroundColor(Views.T.bg);
+        int gap = Views.dp(c, 12);
         root.setPadding(gap, gap, gap, gap);
+        return root;
+    }
 
-        // clock
-        LinearLayout clockCard = Views.card(c, null);
-        clockCard.setGravity(Gravity.CENTER);
-        clock = Views.text(c, land ? 84 : 72, Views.TEXT, true);
+    private int screenW() { return getResources().getDisplayMetrics().widthPixels; }
+    private int screenH() { return getResources().getDisplayMetrics().heightPixels; }
+
+    /** The largest text size (up to maxSp) at which sample fits in widthPx. */
+    private float fitSp(String sample, float widthPx, float maxSp, boolean bold) {
+        Paint p = new Paint();
+        p.setTypeface(Views.face(bold));
+        float scaled = getResources().getDisplayMetrics().scaledDensity;
+        p.setTextSize(100 * scaled);
+        float w = p.measureText(sample);
+        if (w <= 0) return maxSp;
+        return Math.min(maxSp, 100 * widthPx / w);
+    }
+
+    private String clockPattern() {
+        return use24h() ? (showSeconds ? "HH:mm:ss" : "HH:mm") : (showSeconds ? "h:mm:ss a" : "h:mm a");
+    }
+
+    private String sampleClock() {
+        return use24h() ? (showSeconds ? "00:00:00" : "00:00") : (showSeconds ? "10:00:00 PM" : "10:00 PM");
+    }
+
+    private LinearLayout clockCard(Context c, float widthPx, float maxSp) {
+        LinearLayout card = Views.card(c, null);
+        card.setGravity(Gravity.CENTER);
+        clockSample = sampleClock();
+        clock = Views.text(c, fitSp(clockSample, widthPx - Views.dp(c, 36), maxSp, true), Views.T.text, true);
         clock.setGravity(Gravity.CENTER);
-        date = Views.text(c, 18, Views.MUTED, false);
+        date = Views.text(c, 18, Views.T.muted, false);
         date.setGravity(Gravity.CENTER);
         date.setPadding(0, Views.dp(c, 8), 0, 0);
-        clockCard.addView(clock);
-        clockCard.addView(date);
-        clockCard.setOnLongClickListener(menuOnLongClick);
+        card.addView(clock);
+        card.addView(date);
+        card.setOnLongClickListener(menuOnLongClick);
+        return card;
+    }
 
-        // weather
-        LinearLayout wxCard = Views.card(c, null);
-        wxCard.setOrientation(LinearLayout.HORIZONTAL);
-        wxCard.setGravity(Gravity.CENTER_VERTICAL);
-        wxIcon = new WeatherIcon(c);
-        LinearLayout wxText = new LinearLayout(c);
-        wxText.setOrientation(LinearLayout.VERTICAL);
-        wxText.setPadding(Views.dp(c, 12), 0, 0, 0);
-        wxTemp = Views.text(c, 44, Views.TEXT, true);
-        wxDesc = Views.text(c, 16, Views.TEXT, false);
-        wxRange = Views.text(c, 14, Views.MUTED, false);
-        wxFeels = Views.text(c, 14, Views.MUTED, false);
+    private LinearLayout weatherCard(Context c, int iconDp, float tempSp) {
+        LinearLayout card = Views.card(c, null);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(weatherIcon(c, iconDp, Views.T.card));
+        card.addView(weatherText(c, tempSp), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return card;
+    }
+
+    private View weatherIcon(Context c, int dp, int behind) {
+        wxIcon = new WeatherIcon(c, dp);
+        wxIcon.behind(behind);
+        return wxIcon;
+    }
+
+    private LinearLayout weatherText(Context c, float tempSp) {
+        LinearLayout t = new LinearLayout(c);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(Views.dp(c, 12), 0, 0, 0);
+        wxTemp = Views.text(c, tempSp, Views.T.text, true);
+        wxDesc = Views.text(c, 16, Views.T.text, false);
+        wxRange = Views.text(c, 14, Views.T.muted, false);
+        wxFeels = Views.text(c, 14, Views.T.muted, false);
         wxDesc.setPadding(0, Views.dp(c, 6), 0, Views.dp(c, 4));
-        wxText.addView(wxTemp);
-        wxText.addView(wxDesc);
-        wxText.addView(wxRange);
-        wxText.addView(wxFeels);
-        wxCard.addView(wxIcon);
-        wxCard.addView(wxText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        t.addView(wxTemp);
+        t.addView(wxDesc);
+        t.addView(wxRange);
+        t.addView(wxFeels);
+        return t;
+    }
 
-        // stats
-        cpu = new Tile(c, "CPU", Views.CPU, Views.TRACK, 100, false);
-        gpu = new Tile(c, "GPU", Views.GPU, Views.TRACK, 100, false);
-        ram = new Tile(c, "RAM", Views.RAM, Views.TRACK, 100, true);
-        net = new Tile(c, "NETWORK", Views.NET_DOWN, Views.NET_UP, 0, false);
-
-        LinearLayout mediaCard = buildMedia(c, land);
-
-        // status line
-        LinearLayout statusRow = Views.row(c, 0);
-        statusRow.setPadding(Views.dp(c, 4), gap, 0, 0);
+    private LinearLayout statusRow(Context c, boolean details) {
+        LinearLayout row = Views.row(c, 0);
+        row.setPadding(Views.dp(c, 4), Views.dp(c, 10), Views.dp(c, 4), 0);
         dot = new Views.Dot(c);
-        status = Views.text(c, 13, Views.MUTED, false);
-        status.setPadding(Views.dp(c, 8), 0, 0, 0);
-        statusRow.addView(dot);
-        statusRow.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        statusRow.setOnLongClickListener(menuOnLongClick);
-        statusRow.setOnClickListener(new View.OnClickListener() {
+        status = Views.text(c, 13, Views.T.muted, false);
+        status.setPadding(Views.dp(c, 8), 0, Views.dp(c, 8), 0);
+        status.setTag(details ? "details" : null);
+        row.addView(dot);
+        row.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(new PageDots(c, DASHBOARDS.length, dashboard()));
+        row.setOnLongClickListener(menuOnLongClick);
+        row.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showMenu(); }
         });
+        return row;
+    }
+
+    private static void add(LinearLayout parent, View child, float weight, boolean horizontal, int gap) {
+        LinearLayout.LayoutParams lp = horizontal
+            ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight)
+            : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, weight);
+        if (horizontal) lp.rightMargin = gap; else lp.bottomMargin = gap;
+        parent.addView(child, lp);
+    }
+
+    private static LinearLayout.LayoutParams wrap() {
+        return new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    // --- Overview: clock, weather, four stats cards, Now Playing
+
+    private View buildOverview(boolean land) {
+        Context c = this;
+        Theme t = Views.T;
+        int gap = Views.dp(c, 12);
+        LinearLayout root = page(c);
+        float inner = screenW() - 2 * gap;
+        float tileW = land ? (inner - 3 * gap) / 4f : (inner - gap) / 2f;
+        float valueW = tileW - Views.dp(c, 28);
+
+        LinearLayout clockCard = clockCard(c, land ? (inner - gap) * 3 / 5f : inner, land ? 84 : 72);
+        LinearLayout wxCard = weatherCard(c, 72, 44);
+
+        cpu = new Tile(c, "CPU", fitSp("100%", valueW, 34, true));
+        cpu.chart(c, hCpu, t.cpu, t.track, 100, 0);
+        gpu = new Tile(c, "GPU", fitSp("100%", valueW, 34, true));
+        gpu.chart(c, hGpu, t.gpu, t.track, 100, 0);
+        ram = new Tile(c, "RAM", fitSp("100%", valueW, 34, true));
+        ram.meter(c, t.ram);
+        disks = new Views.DiskBars(c, 12, 3);
+        LinearLayout.LayoutParams dl = wrap();
+        dl.topMargin = Views.dp(c, 10);
+        ram.card.addView(disks, dl);
+        net = new Tile(c, "Network", fitSp("↓ 12.4 MB/s", valueW, 30, true));
+        net.chart(c, hNet, t.down, t.up, 0, 1_000_000);
+
+        LinearLayout media = mediaCard(c, land ? 104 : 88, 22, 56);
 
         if (land) {
             LinearLayout top = Views.row(c, 0);
@@ -202,8 +380,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             add(stats, ram.card, 1, true, gap);
             add(stats, net.card, 1, true, 0);
             add(root, top, 3f, false, gap);
-            add(root, stats, 3.2f, false, gap);
-            add(root, mediaCard, 2.4f, false, 0);
+            add(root, stats, 3.4f, false, gap);
+            add(root, media, 2.4f, false, 0);
         } else {
             LinearLayout s1 = Views.row(c, 0), s2 = Views.row(c, 0);
             add(s1, cpu.card, 1, true, gap);
@@ -213,68 +391,184 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             add(root, clockCard, 2.2f, false, gap);
             add(root, wxCard, 1.6f, false, gap);
             add(root, s1, 2.2f, false, gap);
-            add(root, s2, 2.2f, false, gap);
-            add(root, mediaCard, 2.4f, false, 0);
+            add(root, s2, 2.4f, false, gap);
+            add(root, media, 2.4f, false, 0);
         }
-        root.addView(statusRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        setContentView(root);
-        renderClock();
-        renderWeather();
-        renderStatus();
-        if (lastState != null) renderState(lastState); else renderEmpty();
-        if (art != null) artView.setImageBitmap(art);
+        root.addView(statusRow(c, true), wrap());
+        return root;
     }
 
-    private static void add(LinearLayout parent, View child, float weight, boolean horizontal, int gap) {
-        LinearLayout.LayoutParams lp = horizontal
-            ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight)
-            : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, weight);
-        if (horizontal) lp.rightMargin = gap; else lp.bottomMargin = gap;
-        parent.addView(child, lp);
+    // --- Big Clock: a huge clock, the date, the weather, one line of music
+
+    private View buildClock(boolean land) {
+        Context c = this;
+        Theme t = Views.T;
+        LinearLayout root = page(c);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setOnLongClickListener(menuOnLongClick);
+
+        View top = new View(c);
+        root.addView(top, new LinearLayout.LayoutParams(1, 0, 1f));
+
+        clockSample = sampleClock();
+        float w = screenW() - Views.dp(c, 48);
+        clock = Views.text(c, fitSp(clockSample, w, land ? 220 : 150, true), t.text, true);
+        clock.setGravity(Gravity.CENTER);
+        root.addView(clock, wrap());
+        date = Views.text(c, land ? 28 : 22, t.muted, false);
+        date.setGravity(Gravity.CENTER);
+        date.setPadding(0, Views.dp(c, 6), 0, Views.dp(c, 22));
+        root.addView(date, wrap());
+
+        LinearLayout wx = Views.row(c, Gravity.CENTER);
+        wx.addView(weatherIcon(c, 64, t.bg));
+        LinearLayout wt = weatherText(c, 40);
+        wx.addView(wt);
+        root.addView(wx, wrap());
+
+        View bottom = new View(c);
+        root.addView(bottom, new LinearLayout.LayoutParams(1, 0, 1f));
+
+        mTitle = Views.text(c, 16, t.muted, false);
+        mTitle.setGravity(Gravity.CENTER);
+        root.addView(mTitle, wrap());
+        root.addView(statusRow(c, false), wrap());
+        return root;
     }
 
-    private LinearLayout buildMedia(Context c, boolean land) {
+    // --- PC Monitor: bigger stats, every disk, system details
+
+    private View buildMonitor(boolean land) {
+        Context c = this;
+        Theme t = Views.T;
+        int gap = Views.dp(c, 12);
+        LinearLayout root = page(c);
+        float inner = screenW() - 2 * gap;
+        float gridW = land ? (inner - gap) * 2 / 3f : inner;
+        float valueW = (gridW - gap) / 2f - Views.dp(c, 28);
+
+        cpu = new Tile(c, "CPU", fitSp("100%", valueW, 44, true));
+        cpu.chart(c, hCpu, t.cpu, t.track, 100, 0);
+        gpu = new Tile(c, "GPU", fitSp("100%", valueW, 44, true));
+        gpu.chart(c, hGpu, t.gpu, t.track, 100, 0);
+        ram = new Tile(c, "RAM", fitSp("100%", valueW, 44, true));
+        ram.meter(c, t.ram);
+        ram.chart(c, hRam, t.ram, t.track, 100, 0);
+        net = new Tile(c, "Network", fitSp("↓ 12.4 MB/s", valueW, 36, true));
+        net.chart(c, hNet, t.down, t.up, 0, 1_000_000);
+
+        LinearLayout grid = new LinearLayout(c);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout r1 = Views.row(c, 0), r2 = Views.row(c, 0);
+        add(r1, cpu.card, 1, true, gap);
+        add(r1, gpu.card, 1, true, 0);
+        add(r2, ram.card, 1, true, gap);
+        add(r2, net.card, 1, true, 0);
+        add(grid, r1, 1, false, gap);
+        add(grid, r2, 1, false, 0);
+
+        LinearLayout diskCard = Views.card(c, "Disks");
+        disks = new Views.DiskBars(c, 14, 8);
+        LinearLayout.LayoutParams dl = wrap();
+        dl.topMargin = Views.dp(c, 10);
+        diskCard.addView(disks, dl);
+
+        LinearLayout sysCard = Views.card(c, "System");
+        miniClock = Views.text(c, 30, t.text, true);
+        miniClock.setPadding(0, Views.dp(c, 8), 0, Views.dp(c, 8));
+        sysInfo = Views.text(c, 13, t.muted, false);
+        sysInfo.setSingleLine(false);
+        sysInfo.setMaxLines(8);
+        sysInfo.setLineSpacing(0, 1.25f);
+        sysCard.addView(miniClock);
+        sysCard.addView(sysInfo);
+
+        if (land) {
+            LinearLayout body = Views.row(c, 0);
+            LinearLayout side = new LinearLayout(c);
+            side.setOrientation(LinearLayout.VERTICAL);
+            add(side, diskCard, 1.1f, false, gap);
+            add(side, sysCard, 1f, false, 0);
+            add(body, grid, 2, true, gap);
+            add(body, side, 1, true, 0);
+            add(root, body, 1, false, 0);
+        } else {
+            add(root, grid, 3, false, gap);
+            add(root, diskCard, 1.2f, false, gap);
+            add(root, sysCard, 1.2f, false, 0);
+        }
+        root.addView(statusRow(c, false), wrap());
+        return root;
+    }
+
+    // --- Music: big album art and big buttons
+
+    private View buildMusic(boolean land) {
+        Context c = this;
+        Theme t = Views.T;
+        int gap = Views.dp(c, 12);
+        LinearLayout root = page(c);
         LinearLayout card = Views.card(c, null);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        int pad = Views.dp(c, 20);
+        card.setPadding(pad, pad, pad, pad);
 
-        FrameLayout artBox = new FrameLayout(c);
-        artBox.setBackground(Views.rounded(c, Views.TRACK, 10));
-        artView = new ImageView(c);
-        artView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        artBox.addView(artView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        int artSize = Views.dp(c, land ? 104 : 88);
+        int artSize = land ? screenH() - 2 * gap - Views.dp(c, 40) - 2 * pad - Views.dp(c, 30)
+                           : Math.min(screenW() - 2 * gap - 2 * pad - Views.dp(c, 60), screenH() / 2);
+        artSize = Math.max(Views.dp(c, 96), artSize);
+        card.addView(artBox(c), new LinearLayout.LayoutParams(artSize, artSize));
 
         LinearLayout text = new LinearLayout(c);
         text.setOrientation(LinearLayout.VERTICAL);
-        text.setPadding(Views.dp(c, 16), 0, Views.dp(c, 16), 0);
-        TextView label = Views.text(c, 12, Views.MUTED, true);
-        label.setText("NOW PLAYING");
-        mTitle = Views.text(c, 22, Views.TEXT, true);
-        mTitle.setPadding(0, Views.dp(c, 6), 0, Views.dp(c, 4));
-        mArtist = Views.text(c, 15, Views.MUTED, false);
-        mProgress = new Views.Meter(c, Views.TEXT);
-        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Views.dp(c, 6));
-        pl.topMargin = Views.dp(c, 10);
-        mTime = Views.text(c, 12, Views.MUTED, false);
-        mTime.setPadding(0, Views.dp(c, 6), 0, 0);
+        text.setPadding(land ? Views.dp(c, 28) : 0, land ? 0 : Views.dp(c, 20), 0, 0);
+        miniClock = Views.text(c, 15, t.muted, false);
+        TextView label = Views.text(c, 13, t.title, true);
+        label.setText(Views.label("Now playing"));
+        label.setPadding(0, Views.dp(c, 18), 0, 0);
+        mTitle = Views.text(c, 30, t.text, true);
+        mTitle.setSingleLine(false);
+        mTitle.setMaxLines(2);
+        mTitle.setPadding(0, Views.dp(c, 10), 0, Views.dp(c, 6));
+        mArtist = Views.text(c, 18, t.muted, false);
+        mProgress = new Views.Meter(c, t.button);
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Views.dp(c, 8));
+        pl.topMargin = Views.dp(c, 18);
+        mTime = Views.text(c, 14, t.muted, false);
+        mTime.setPadding(0, Views.dp(c, 8), 0, Views.dp(c, 18));
+        text.addView(miniClock);
         text.addView(label);
         text.addView(mTitle);
         text.addView(mArtist);
         text.addView(mProgress, pl);
         text.addView(mTime);
+        text.addView(buttons(c, 72, 18));
+        card.addView(text, land ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) : wrap());
 
-        mediaButtons = Views.row(c, 0);
-        Views.MediaButton prev = new Views.MediaButton(c, Views.MediaButton.PREV, false);
-        mPlay = new Views.MediaButton(c, Views.MediaButton.PLAY, true);
-        Views.MediaButton next = new Views.MediaButton(c, Views.MediaButton.NEXT, false);
-        int bgap = Views.dp(c, 10);
+        add(root, card, 1, false, 0);
+        root.addView(statusRow(c, false), wrap());
+        return root;
+    }
+
+    private View artBox(Context c) {
+        FrameLayout box = new FrameLayout(c);
+        box.setBackground(Views.rounded(c, Views.T.track, Math.min(10, Views.T.radiusDp)));
+        artView = new ImageView(c);
+        artView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        box.addView(artView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        return box;
+    }
+
+    private LinearLayout buttons(Context c, int sizeDp, int gapDp) {
+        LinearLayout row = Views.row(c, 0);
+        Views.MediaButton prev = new Views.MediaButton(c, Views.MediaButton.PREV, false, sizeDp);
+        mPlay = new Views.MediaButton(c, Views.MediaButton.PLAY, true, sizeDp);
+        Views.MediaButton next = new Views.MediaButton(c, Views.MediaButton.NEXT, false, sizeDp);
         LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        bl.leftMargin = bgap;
-        mediaButtons.addView(prev, bl);
-        mediaButtons.addView(mPlay, bl);
-        mediaButtons.addView(next, bl);
+        bl.rightMargin = Views.dp(c, gapDp);
+        row.addView(prev, bl);
+        row.addView(mPlay, bl);
+        row.addView(next);
         prev.setOnClickListener(media("prev"));
         next.setOnClickListener(media("next"));
         mPlay.setOnClickListener(new View.OnClickListener() {
@@ -286,10 +580,39 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                 send("/api/media/playpause");
             }
         });
+        mediaButtons = row;
+        return row;
+    }
 
-        card.addView(artBox, new LinearLayout.LayoutParams(artSize, artSize));
+    private LinearLayout mediaCard(Context c, int artDp, float titleSp, int buttonDp) {
+        Theme t = Views.T;
+        LinearLayout card = Views.card(c, null);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        int artSize = Views.dp(c, artDp);
+
+        LinearLayout text = new LinearLayout(c);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.setPadding(Views.dp(c, 16), 0, Views.dp(c, 16), 0);
+        TextView label = Views.text(c, 12, t.title, true);
+        label.setText(Views.label("Now playing"));
+        mTitle = Views.text(c, titleSp, t.text, true);
+        mTitle.setPadding(0, Views.dp(c, 6), 0, Views.dp(c, 4));
+        mArtist = Views.text(c, 15, t.muted, false);
+        mProgress = new Views.Meter(c, t.button);
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Views.dp(c, 6));
+        pl.topMargin = Views.dp(c, 10);
+        mTime = Views.text(c, 12, t.muted, false);
+        mTime.setPadding(0, Views.dp(c, 6), 0, 0);
+        text.addView(label);
+        text.addView(mTitle);
+        text.addView(mArtist);
+        text.addView(mProgress, pl);
+        text.addView(mTime);
+
+        card.addView(artBox(c), new LinearLayout.LayoutParams(artSize, artSize));
         card.addView(text, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(mediaButtons);
+        card.addView(buttons(c, buttonDp, 10));
         return card;
     }
 
@@ -307,32 +630,62 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         });
     }
 
-    /** A stats card: title, big value, a detail line and a chart (plus a bar for RAM). */
+    /** A stats card: title, big value, a detail line, then a bar and/or a chart. */
     private static final class Tile {
         final LinearLayout card;
         final TextView value, sub;
-        final Views.Spark spark;
-        final Views.Meter meter;
+        Views.Spark spark;
+        Views.Meter meter;
 
-        Tile(Context c, String title, int color, int color2, double max, boolean withMeter) {
+        Tile(Context c, String title, float valueSp) {
             card = Views.card(c, title);
-            value = Views.text(c, 34, Views.TEXT, true);
+            value = Views.text(c, valueSp, Views.T.text, true);
             value.setPadding(0, Views.dp(c, 8), 0, Views.dp(c, 4));
-            sub = Views.text(c, 13, Views.MUTED, false);
+            sub = Views.text(c, 13, Views.T.muted, false);
             card.addView(value);
             card.addView(sub);
-            if (withMeter) {
-                meter = new Views.Meter(c, color);
-                LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Views.dp(c, 8));
-                ml.topMargin = Views.dp(c, 8);
-                card.addView(meter, ml);
-            } else {
-                meter = null;
-            }
-            spark = new Views.Spark(c, color, color2, max);
+        }
+
+        void meter(Context c, int color) {
+            meter = new Views.Meter(c, color);
+            LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Views.dp(c, 8));
+            ml.topMargin = Views.dp(c, 8);
+            card.addView(meter, ml);
+        }
+
+        void chart(Context c, History h, int color, int color2, double max, double floor) {
+            spark = new Views.Spark(c, h, color, color2, max, floor);
             LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
             sl.topMargin = Views.dp(c, 8);
             card.addView(spark, sl);
+        }
+    }
+
+    /** Which dashboard is on screen: one dot each. */
+    private static final class PageDots extends View {
+        private final int n, current;
+        private final Paint on = new Paint(Paint.ANTI_ALIAS_FLAG), off = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        PageDots(Context c, int n, int current) {
+            super(c);
+            this.n = n;
+            this.current = current;
+            on.setColor(Views.T.text);
+            off.setColor(Views.alpha(Views.T.muted, 0.5f));
+        }
+
+        @Override protected void onMeasure(int w, int h) {
+            int d = Views.dp(getContext(), 7), g = Views.dp(getContext(), 7);
+            setMeasuredDimension(n * d + (n - 1) * g, Views.dp(getContext(), 12));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float d = Views.dp(getContext(), 7), g = Views.dp(getContext(), 7), cy = getHeight() / 2f;
+            for (int i = 0; i < n; i++) {
+                float cx = i * (d + g) + d / 2f;
+                if (Views.T.radiusDp <= 3) canvas.drawRect(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f, i == current ? on : off);
+                else canvas.drawCircle(cx, cy, d / 2f, i == current ? on : off);
+            }
         }
     }
 
@@ -343,6 +696,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             renderClock();
             renderMediaTime();
             maybeRefreshWeather();
+            checkNight();
             long now = System.currentTimeMillis();
             main.postDelayed(this, 1000 - (now % 1000) + 5);
         }
@@ -355,12 +709,17 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     }
 
     private void renderClock() {
-        if (clock == null) return;
         Date now = new Date();
-        String pattern = use24h() ? (showSeconds ? "HH:mm:ss" : "HH:mm") : (showSeconds ? "h:mm:ss a" : "h:mm a");
-        clock.setText(new SimpleDateFormat(pattern, Locale.getDefault()).format(now));
-        String d = new SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(now);
-        date.setText(d.length() > 0 ? Character.toUpperCase(d.charAt(0)) + d.substring(1) : d);
+        if (clock != null) clock.setText(new SimpleDateFormat(clockPattern(), Locale.getDefault()).format(now));
+        if (date != null) {
+            String d = new SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(now);
+            date.setText(d.length() > 0 ? Character.toUpperCase(d.charAt(0)) + d.substring(1) : d);
+        }
+        if (miniClock != null) {
+            String time = new SimpleDateFormat(use24h() ? "HH:mm" : "h:mm a", Locale.getDefault()).format(now);
+            if (dashboard() == MUSIC && weather != null) time = time + "  ·  " + Math.round(weather.temp) + "° " + Weather.text(weather.code);
+            miniClock.setText(time);
+        }
     }
 
     // ------------------------------------------------------------------ config and weather
@@ -381,6 +740,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         cfgVersion = j.optLong("version", cfgVersion);
         JSONObject c = j.optJSONObject("config");
         if (c == null) return;
+        String oldSample = sampleClock();
         JSONObject d = c.optJSONObject("display");
         if (d != null) {
             showSeconds = d.optBoolean("showSeconds", true);
@@ -393,14 +753,13 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             lat = w.optDouble("lat", Double.NaN);
             lon = w.optDouble("lon", Double.NaN);
         }
+        if (!oldSample.equals(sampleClock())) build(); // the clock's size depends on its format
         renderClock();
         renderWeather();
         maybeRefreshWeather();
     }
 
     private long placeKey() { return Double.doubleToLongBits(lat) * 31 + Double.doubleToLongBits(lon); }
-
-    private boolean weatherLoading;
 
     private void maybeRefreshWeather() {
         if (Double.isNaN(lat) || Double.isNaN(lon) || weatherLoading) return;
@@ -429,8 +788,6 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         });
     }
 
-    private long lastWeatherTry;
-
     private void renderWeather() {
         if (wxTemp == null) return;
         if (weather == null) {
@@ -458,7 +815,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             lastState = s;
             long v = s.optLong("cfgVersion", cfgVersion);
             if (v != cfgVersion && cfgVersion != -1) loadConfig();
-            renderState(s);
+            renderState(s, true);
         } catch (Exception ignored) {
         }
     }
@@ -477,48 +834,95 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     }
 
     private void renderEmpty() {
-        for (Tile t : new Tile[] { cpu, gpu, ram, net }) { t.value.setText("—"); t.sub.setText(""); }
+        for (Tile t : new Tile[] { cpu, gpu, ram, net }) if (t != null) { t.value.setText("—"); t.sub.setText(""); }
         renderMedia(null);
     }
 
-    private void renderState(JSONObject s) {
+    /** fresh = a new sample from the agent (goes into the charts); false = redrawing the last one after a rebuild. */
+    private void renderState(JSONObject s, boolean fresh) {
+        Theme th = Views.T;
         JSONObject pc = s.optJSONObject("pc");
         if (pc != null) {
             Double cpuV = num(pc, "cpu"), cpuT = num(pc, "cpuTemp");
-            cpu.value.setText(Fmt.pct(cpuV));
-            String cpuName = pc.optString("cpuName", "");
-            cpu.sub.setText(join(Fmt.temp(cpuT), shortName(cpuName)));
-            cpu.spark.push(cpuV == null ? 0 : cpuV);
-
             JSONObject g = pc.optJSONObject("gpu");
-            if (g != null) {
-                Double util = num(g, "util"), gt = num(g, "temp"), vu = num(g, "vramUsed"), vt = num(g, "vramTotal");
-                gpu.value.setText(Fmt.pct(util));
-                String vram = vu != null && vt != null && vt > 0 ? "VRAM " + Fmt.gb(vu, vt) : shortName(g.optString("name", ""));
-                gpu.sub.setText(join(Fmt.temp(gt), vram));
-                gpu.spark.push(util == null ? 0 : util);
-            } else {
-                gpu.value.setText("—");
-                gpu.sub.setText("No GPU data");
+            Double util = g == null ? null : num(g, "util");
+            Double used = num(pc, "ramUsedGb"), total = num(pc, "ramTotalGb");
+            Double ramPct = used != null && total != null && total > 0 ? used / total * 100 : null;
+            Double down = num(pc, "netDownBps"), up = num(pc, "netUpBps");
+            if (fresh) {
+                hCpu.push(cpuV == null ? 0 : cpuV);
+                hGpu.push(util == null ? 0 : util);
+                hRam.push(ramPct == null ? 0 : ramPct);
+                hNet.push(down == null ? 0 : down, up == null ? 0 : up);
             }
 
-            Double used = num(pc, "ramUsedGb"), total = num(pc, "ramTotalGb");
-            if (used != null && total != null && total > 0) {
-                double pct = used / total * 100;
-                ram.value.setText(Fmt.pct(pct));
+            if (cpu != null) {
+                cpu.value.setText(Fmt.pct(cpuV));
+                cpu.sub.setText(join(Fmt.temp(cpuT), shortName(pc.optString("cpuName", ""))));
+                cpu.spark.invalidate();
+            }
+            if (gpu != null) {
+                if (g != null) {
+                    Double gt = num(g, "temp"), vu = num(g, "vramUsed"), vt = num(g, "vramTotal");
+                    gpu.value.setText(Fmt.pct(util));
+                    String vram = vu != null && vt != null && vt > 0 ? "VRAM " + Fmt.gb(vu, vt) : shortName(g.optString("name", ""));
+                    gpu.sub.setText(join(Fmt.temp(gt), vram));
+                } else {
+                    gpu.value.setText("—");
+                    gpu.sub.setText("No GPU data");
+                }
+                gpu.spark.invalidate();
+            }
+            if (ram != null && ramPct != null) {
+                ram.value.setText(Fmt.pct(ramPct));
                 ram.sub.setText(Fmt.gb(used, total));
                 ram.meter.set(used / total);
-                ram.meter.setColor(pct >= 90 ? Views.BAD : pct >= 75 ? Views.WARM : Views.RAM);
-                ram.spark.push(pct);
+                ram.meter.setColor(ramPct >= 90 ? th.bad : ramPct >= 75 ? th.warm : th.ram);
+                if (ram.spark != null) ram.spark.invalidate();
             }
-
-            Double down = num(pc, "netDownBps"), up = num(pc, "netUpBps");
-            net.value.setText("↓ " + Fmt.rate(down));
-            net.sub.setText("↑ " + Fmt.rate(up));
-            net.spark.push(down == null ? 0 : down, up == null ? 0 : up);
+            if (net != null) {
+                net.value.setText("↓ " + Fmt.rate(down));
+                net.sub.setText("↑ " + Fmt.rate(up));
+                net.spark.invalidate();
+            }
+            if (disks != null) renderDisks(pc.optJSONArray("disks"), dashboard() == MONITOR);
+            if (sysInfo != null) {
+                StringBuilder sb = new StringBuilder();
+                sb.append(agent.pcName());
+                String cn = shortName(pc.optString("cpuName", ""));
+                if (cn.length() > 0) sb.append("\nCPU  ").append(cn);
+                if (g != null && g.optString("name", "").length() > 0) sb.append("\nGPU  ").append(shortName(g.optString("name", "")));
+                long upSec = pc.optLong("uptimeSec", 0);
+                if (upSec > 0) sb.append("\nUp   ").append(Fmt.uptime(upSec));
+                JSONObject ping = s.optJSONObject("ping");
+                Double ms = num(ping, "ms");
+                if (ms != null) sb.append("\nPing ").append(Math.round(ms)).append(" ms");
+                sysInfo.setText(sb.toString());
+            }
         }
         renderMedia(s.optJSONObject("media"));
         renderStatus();
+    }
+
+    private void renderDisks(JSONArray a, boolean details) {
+        List<String> n = new ArrayList<String>();
+        List<Float> u = new ArrayList<Float>();
+        List<String> x = new ArrayList<String>();
+        if (a != null) {
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject dk = a.optJSONObject(i);
+                if (dk == null) continue;
+                double t = dk.optDouble("totalGb", 0), used = dk.optDouble("usedGb", 0);
+                if (t <= 0) continue;
+                String name = dk.optString("name", "");
+                n.add(name.equals("/") ? "/" : name);
+                u.add((float) Fmt.clamp01(used / t));
+                x.add(details ? Math.round(t - used) + " GB free" : null);
+            }
+        }
+        float[] uf = new float[u.size()];
+        for (int i = 0; i < uf.length; i++) uf[i] = u.get(i);
+        disks.set(n.toArray(new String[0]), uf, x.toArray(new String[0]));
     }
 
     private static String join(String a, String b) {
@@ -535,34 +939,40 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     }
 
     private void renderMedia(JSONObject m) {
-        if (mTitle == null) return;
         String title = m == null ? "" : m.optString("title", "");
         mediaPresent = m != null && (title.length() > 0 || m.optBoolean("playing", false));
+        boolean upper = Views.T.upperValues;
         if (!mediaPresent) {
-            mTitle.setText("Nothing playing");
-            mArtist.setText("");
-            mTime.setText("");
-            mProgress.set(0);
+            if (mTitle != null) mTitle.setText(dashboard() == CLOCK ? "" : upper ? "NOTHING PLAYING" : "Nothing playing");
+            if (mArtist != null) mArtist.setText("");
+            if (mTime != null) mTime.setText("");
+            if (mProgress != null) mProgress.set(0);
             mediaPlaying = false;
-            mPlay.setKind(Views.MediaButton.PLAY);
-            mediaButtons.setAlpha(0.5f);
+            if (mPlay != null) mPlay.setKind(Views.MediaButton.PLAY);
+            if (mediaButtons != null) mediaButtons.setAlpha(0.5f);
             setArt(0);
             return;
         }
-        mediaButtons.setAlpha(1f);
-        mTitle.setText(title.length() > 0 ? title : m.optString("app", ""));
-        mArtist.setText(join(m.optString("artist", ""), m.optString("app", "")));
+        String shown = title.length() > 0 ? title : m.optString("app", "");
+        if (upper) shown = shown.toUpperCase(Locale.getDefault());
+        String who = join(m.optString("artist", ""), m.optString("app", ""));
+        if (mTitle != null) {
+            if (dashboard() == CLOCK) mTitle.setText("♪  " + join(shown, m.optString("artist", "")));
+            else mTitle.setText(shown);
+        }
+        if (mArtist != null) mArtist.setText(who);
+        if (mediaButtons != null) mediaButtons.setAlpha(1f);
         mediaPlaying = m.optBoolean("playing", false);
         mediaPos = m.optLong("posMs", 0);
         mediaDur = m.optLong("durMs", 0);
         mediaAt = System.currentTimeMillis();
-        mPlay.setKind(mediaPlaying ? Views.MediaButton.PAUSE : Views.MediaButton.PLAY);
+        if (mPlay != null) mPlay.setKind(mediaPlaying ? Views.MediaButton.PAUSE : Views.MediaButton.PLAY);
         renderMediaTime();
         setArt(m.optInt("artId", 0));
     }
 
     private void renderMediaTime() {
-        if (mTime == null || !mediaPresent) return;
+        if (mTime == null || mProgress == null || !mediaPresent) return;
         long pos = mediaPos + (mediaPlaying ? System.currentTimeMillis() - mediaAt : 0);
         if (mediaDur > 0) {
             pos = Math.min(pos, mediaDur);
@@ -577,13 +987,14 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private void setArt(final int id) {
         if (id == artId) return;
         artId = id;
-        if (id == 0) { art = null; artView.setImageDrawable(null); return; }
+        if (id == 0) { art = null; if (artView != null) artView.setImageDrawable(null); return; }
         io.execute(new Runnable() {
             @Override public void run() {
                 Bitmap b = null;
                 try {
                     byte[] bytes = agent.getBytes("/api/art?v=" + id, 4 * 1024 * 1024);
-                    if (bytes != null) b = decode(bytes, Views.dp(MainActivity.this, 120));
+                    // big enough for the Music dashboard, still small for this device's memory
+                    if (bytes != null) b = decode(bytes, Views.dp(MainActivity.this, 300));
                 } catch (Exception ignored) {
                 }
                 final Bitmap got = b;
@@ -591,7 +1002,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                     @Override public void run() {
                         if (artId != id) return; // a newer track already
                         art = got;
-                        artView.setImageBitmap(got);
+                        if (artView != null) artView.setImageBitmap(got);
                     }
                 });
             }
@@ -612,32 +1023,17 @@ public final class MainActivity extends Activity implements StreamClient.Listene
 
     private void renderStatus() {
         if (status == null) return;
-        dot.setColor(online ? Views.OK : Views.BAD);
+        dot.setColor(online ? Views.T.ok : Views.T.bad);
         if (!online) { status.setText(offlineDetail); return; }
         StringBuilder sb = new StringBuilder(agent.pcName());
-        JSONObject s = lastState;
-        if (s != null) {
-            JSONObject ping = s.optJSONObject("ping");
-            Double ms = num(ping, "ms");
+        if ("details".equals(status.getTag()) && lastState != null) {
+            Double ms = num(lastState.optJSONObject("ping"), "ms");
             if (ms != null) sb.append(" · ping ").append(Math.round(ms)).append(" ms");
-            JSONObject pc = s.optJSONObject("pc");
-            if (pc != null) {
-                long up = pc.optLong("uptimeSec", 0);
-                if (up > 0) sb.append(" · up ").append(Fmt.uptime(up));
-                JSONArray disks = pc.optJSONArray("disks");
-                if (disks != null) {
-                    for (int i = 0; i < disks.length() && i < 4; i++) {
-                        JSONObject dk = disks.optJSONObject(i);
-                        if (dk == null) continue;
-                        double t = dk.optDouble("totalGb", 0);
-                        if (t <= 0) continue;
-                        String n = dk.optString("name", "");
-                        sb.append(i == 0 ? " · " : "  ").append(n.equals("/") ? "Disk" : n).append(' ')
-                            .append(Math.round(dk.optDouble("usedGb", 0) / t * 100)).append('%');
-                    }
-                }
-            }
+            JSONObject pc = lastState.optJSONObject("pc");
+            long up = pc == null ? 0 : pc.optLong("uptimeSec", 0);
+            if (up > 0) sb.append(" · up ").append(Fmt.uptime(up));
         }
+        if (nightActive) sb.append(" · night");
         status.setText(sb.toString());
     }
 
@@ -647,35 +1043,105 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         @Override public boolean onLongClick(View v) { showMenu(); return true; }
     };
 
+    private AlertDialog.Builder dialog() {
+        return new AlertDialog.Builder(this, Views.T.dark ? AlertDialog.THEME_DEVICE_DEFAULT_DARK : AlertDialog.THEME_DEVICE_DEFAULT_LIGHT);
+    }
+
+    private final DialogInterface.OnDismissListener backToFullScreen = new DialogInterface.OnDismissListener() {
+        @Override public void onDismiss(DialogInterface d) { immersive(); }
+    };
+
+    private static String hh(int h) { return String.format(Locale.US, "%02d:00", h); }
+
     private void showMenu() {
         final boolean boot = ui.getBoolean("boot", true);
         String[] items = {
+            "Theme: " + Theme.byId(ui.getString("theme", "midnight")).name,
+            "Dashboard: " + DASHBOARDS[dashboard()] + "  (or swipe left/right)",
+            nightOn() ? "Night mode: " + hh(nightFrom()) + " – " + hh(nightTo()) + " (tap to change)" : "Night mode: off (tap to set)",
+            boot ? "Start on boot: on" : "Start on boot: off",
             "Connected to " + agent.pcName() + " (" + agent.currentHost() + ")",
-            boot ? "Start on boot: on (tap to turn off)" : "Start on boot: off (tap to turn on)",
             "Pair with another computer",
             "Forget this computer",
             "PhoneBox Lite " + Agent.VERSION,
         };
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        dialog().setItems(items, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) {
+                switch (which) {
+                    case 0: pickTheme(); break;
+                    case 1: pickDashboard(); break;
+                    case 2: pickNight(); break;
+                    case 3: ui.edit().putBoolean("boot", !boot).commit(); break;
+                    case 5: startActivity(new Intent(MainActivity.this, PairActivity.class)); break;
+                    case 6: confirmForget(); break;
+                    default: break;
+                }
+            }
+        }).setOnDismissListener(backToFullScreen).show();
+    }
+
+    private void pickTheme() {
+        String current = ui.getString("theme", "midnight");
+        String[] names = new String[Theme.ALL.length];
+        int sel = 0;
+        for (int i = 0; i < names.length; i++) {
+            names[i] = Theme.ALL[i].name;
+            if (Theme.ALL[i].id.equals(current)) sel = i;
+        }
+        dialog().setTitle("Theme").setSingleChoiceItems(names, sel, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) {
+                ui.edit().putString("theme", Theme.ALL[which].id).commit();
+                d.dismiss();
+                if (nightActive) { nightActive = false; nightSkipped = true; } // show the choice now, until the next night
+                build();
+            }
+        }).setOnDismissListener(backToFullScreen).show();
+    }
+
+    private void pickDashboard() {
+        dialog().setTitle("Dashboard").setSingleChoiceItems(DASHBOARDS, dashboard(), new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) {
+                d.dismiss();
+                showDashboard(which);
+            }
+        }).setOnDismissListener(backToFullScreen).show();
+    }
+
+    private void pickNight() {
+        String[] items = {
+            nightOn() ? "Turn night mode off" : "Turn night mode on",
+            "Starts at " + hh(nightFrom()),
+            "Ends at " + hh(nightTo()),
+        };
+        dialog().setTitle("Night mode: Big Clock, AMOLED Black and a dim screen")
             .setItems(items, new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int which) {
-                    if (which == 1) {
-                        ui.edit().putBoolean("boot", !boot).commit();
-                    } else if (which == 2) {
-                        startActivity(new Intent(MainActivity.this, PairActivity.class));
-                    } else if (which == 3) {
-                        confirmForget();
+                    if (which == 0) {
+                        ui.edit().putBoolean("night", !nightOn()).commit();
+                        checkNight();
+                        renderStatus();
+                    } else {
+                        pickHour(which == 1 ? "nightFrom" : "nightTo", which == 1 ? nightFrom() : nightTo());
                     }
                 }
-            })
-            .setOnDismissListener(new DialogInterface.OnDismissListener() {
-                @Override public void onDismiss(DialogInterface d) { immersive(); }
-            })
-            .show();
+            }).setOnDismissListener(backToFullScreen).show();
+    }
+
+    private void pickHour(final String key, int current) {
+        String[] hours = new String[24];
+        for (int i = 0; i < 24; i++) hours[i] = hh(i);
+        dialog().setSingleChoiceItems(hours, current, new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) {
+                ui.edit().putInt(key, which).putBoolean("night", true).commit();
+                d.dismiss();
+                checkNight();
+                renderStatus();
+            }
+        }).setOnDismissListener(backToFullScreen).show();
     }
 
     private void confirmForget() {
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        dialog()
             .setMessage("Forget " + agent.pcName() + "? You will need a new pairing code to connect again.")
             .setPositiveButton("Forget", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) {
@@ -686,6 +1152,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                 }
             })
             .setNegativeButton("Cancel", null)
+            .setOnDismissListener(backToFullScreen)
             .show();
     }
 }
