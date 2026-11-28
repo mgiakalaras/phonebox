@@ -12,6 +12,11 @@ android/local.properties
 android/.idea/
 android/.kotlin/
 *.iml
+android-lite/.gradle/
+android-lite/build/
+android-lite/app/build/
+android-lite/local.properties
+android-lite/PhoneBoxLite.apk
 
 # Signing keys never belong in the repo
 *.jks
