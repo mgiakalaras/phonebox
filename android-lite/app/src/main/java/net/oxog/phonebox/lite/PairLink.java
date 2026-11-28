@@ -64,6 +64,13 @@ final class PairLink {
     static PairLink parse(String text) {
         if (text == null) return null;
         String s = text.trim();
+        // the link may come inside other text (an e-mail, a QR scanner's result)
+        int at = s.indexOf("https://ersinkoc.github.io/phonebox/pair");
+        if (at < 0) at = s.indexOf("phonebox://pair");
+        if (at > 0) s = s.substring(at);
+        int end = 0;
+        while (end < s.length() && !Character.isWhitespace(s.charAt(end))) end++;
+        s = s.substring(0, end);
         String raw;
         if (s.startsWith("https://ersinkoc.github.io/phonebox/pair")) {
             int i = s.indexOf('#');

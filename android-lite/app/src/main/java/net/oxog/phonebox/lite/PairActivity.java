@@ -76,9 +76,13 @@ public final class PairActivity extends Activity {
         help.setText("On the computer, open PhoneBox's settings and turn on Wi-Fi access, then choose "
             + "\"Pair a phone over Wi-Fi\".\n\n"
             + "Then either:\n"
-            + "  • open the pairing link on this tablet (\"Copy the link\" and send it to yourself, e.g. by e-mail), "
-            + "or paste it below;\n"
-            + "  • or type the computer's address, port and code (they are in the link: h=, port= and c=).\n\n"
+            + "  • scan the right-hand QR code with a QR scanner app, choose COPY (not open: the web page only "
+            + "works with the full PhoneBox app), and tap Paste below;\n"
+            + "  • or use \"Copy the pairing link\" on the computer, send it to this tablet (e-mail, Viber…), copy it "
+            + "and tap Paste;\n"
+            + "  • or type the address, port and pairing code (in the link: h=, port= and c=).\n\n"
+            + "The 8-character code the computer shows (like 3003 AB77) is only the check code; "
+            + "you confirm it at the end.\n\n"
             + "The tablet and the computer must be on the same Wi-Fi network.");
         col.addView(help);
 
@@ -86,6 +90,15 @@ public final class PairActivity extends Activity {
         link.setSingleLine(false);
         link.setMaxLines(4);
         col.addView(link, full(c));
+
+        Button paste = new Button(c);
+        paste.setText("Paste link and pair");
+        LinearLayout.LayoutParams pal = full(c);
+        pal.topMargin = Views.dp(c, 8);
+        col.addView(paste, pal);
+        paste.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pasteAndPair(); }
+        });
 
         TextView or = Views.text(c, 14, Views.MUTED, true);
         or.setText("— or —");
@@ -102,7 +115,7 @@ public final class PairActivity extends Activity {
         addr.addView(port, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         col.addView(addr, full(c));
 
-        code = field(c, "Pairing code", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        code = field(c, "Pairing code (c= in the link, about 22 characters)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         LinearLayout.LayoutParams cl = full(c);
         cl.topMargin = Views.dp(c, 10);
         col.addView(code, cl);
@@ -150,6 +163,19 @@ public final class PairActivity extends Activity {
         pair.setEnabled(!b);
     }
 
+    private void pasteAndPair() {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        CharSequence text = null;
+        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0)
+            text = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+        if (text == null || PairLink.parse(text.toString()) == null) {
+            say("The clipboard has no PhoneBox pairing link. Copy the link (or the QR scanner's text) first.", true);
+            return;
+        }
+        link.setText(text.toString().trim());
+        startPairing();
+    }
+
     private void startPairing() {
         if (busy) return;
         String l = link.getText().toString().trim();
@@ -167,6 +193,11 @@ public final class PairActivity extends Activity {
         try { pt = Integer.parseInt(port.getText().toString().trim()); } catch (NumberFormatException e) { pt = -1; }
         if (!PairLink.isLocalAddress(h)) { say("Type the computer's local address, e.g. 192.168.1.20.", true); return; }
         if (pt < 1 || pt > 65535) { say("Type the port (a number, shown in the link as port=).", true); return; }
+        if (cd.replace(" ", "").matches("[0-9A-Fa-f]{8}")) {
+            say("That is the check code, not the pairing code. The pairing code is in the link (c=…, about 22 "
+                + "characters). Easiest: scan the QR code with a QR scanner app, copy the text and tap Paste.", true);
+            return;
+        }
         if (!PairLink.isCode(cd)) { say("Type the pairing code (in the link as c=; 16 or more letters and digits).", true); return; }
         final int portNum = pt;
         setBusy(true);

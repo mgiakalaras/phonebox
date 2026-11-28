@@ -26,7 +26,7 @@ import javax.net.ssl.SSLSocketFactory;
  * KitKat has no "adb reverse", so unlike the full app there is no USB route.
  */
 final class Agent {
-    static final String VERSION = "0.1.0";
+    static final String VERSION = "0.1.1";
 
     private final SharedPreferences prefs;
     private volatile int preferred = 0;
