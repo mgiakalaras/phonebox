@@ -969,9 +969,26 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         }
     }
 
+    private boolean askedRepair;
+
     @Override public void onStatus(boolean isOnline, String detail) {
         online = isOnline;
         if (detail != null) offlineDetail = detail;
+        if (!isOnline && detail != null && detail.contains("HTTP 403") && !askedRepair) {
+            askedRepair = true;
+            dialog().setTitle("Pair again")
+                .setMessage(agent.pcName() + " no longer accepts this tablet's key. This happens when \"New key (unpair "
+                    + "phones)\" is used in PhoneBox's settings. Pair once more to reconnect; your settings here stay.")
+                .setPositiveButton("Pair again", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        startActivity(new Intent(MainActivity.this, PairActivity.class));
+                    }
+                })
+                .setNegativeButton("Later", null)
+                .setOnDismissListener(backToFullScreen)
+                .show();
+        }
+        if (isOnline) askedRepair = false;
         if (isOnline) loadConfig();
         renderStatus();
     }

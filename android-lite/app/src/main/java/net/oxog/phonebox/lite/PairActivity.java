@@ -33,6 +33,16 @@ public final class PairActivity extends Activity {
     private TextView status;
     private Button pair;
     private boolean busy;
+    private static final int SCAN = 11;
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != SCAN || resultCode != RESULT_OK || data == null) return;
+        String found = data.getStringExtra(ScanActivity.EXTRA_LINK);
+        if (found == null) return;
+        link.setText(found);
+        startPairing();
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -76,8 +86,9 @@ public final class PairActivity extends Activity {
         help.setText("On the computer, open PhoneBox's settings and turn on Wi-Fi access, then choose "
             + "\"Pair a phone over Wi-Fi\".\n\n"
             + "Then either:\n"
-            + "  • scan the right-hand QR code with a QR scanner app, choose COPY (not open: the web page only "
-            + "works with the full PhoneBox app), and tap Paste below;\n"
+            + "  • tap \"Scan the QR code\" and point the tablet at the right-hand QR code;\n"
+            + "  • or scan it with a QR scanner app, choose COPY (not open: the web page only works with the full "
+            + "PhoneBox app), and tap Paste below;\n"
             + "  • or use \"Copy the pairing link\" on the computer, send it to this tablet (e-mail, Viber…), copy it "
             + "and tap Paste;\n"
             + "  • or type the address, port and pairing code (in the link: h=, port= and c=).\n\n"
@@ -85,6 +96,19 @@ public final class PairActivity extends Activity {
             + "you confirm it at the end.\n\n"
             + "The tablet and the computer must be on the same Wi-Fi network.");
         col.addView(help);
+
+        Button scan = new Button(c);
+        scan.setText("Scan the QR code with the camera");
+        scan.setTextSize(18);
+        col.addView(scan, full(c));
+        scan.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startActivityForResult(new Intent(PairActivity.this, ScanActivity.class), SCAN); }
+        });
+        TextView or0 = Views.text(c, 14, Views.MUTED, true);
+        or0.setText("— or —");
+        or0.setGravity(Gravity.CENTER);
+        or0.setPadding(0, Views.dp(c, 14), 0, Views.dp(c, 14));
+        col.addView(or0, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         link = field(c, "Pairing link (https://ersinkoc.github.io/phonebox/pair/#v=1&…)", InputType.TYPE_TEXT_VARIATION_URI);
         link.setSingleLine(false);

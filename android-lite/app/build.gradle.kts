@@ -12,8 +12,8 @@ android {
         applicationId = "net.oxog.phonebox.lite"
         minSdk = 19
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.4.0"
     }
 
     // A fixed signing key (GitHub secrets LITE_KEYSTORE_B64 / LITE_KEYSTORE_PASSWORD, decoded by the workflow), so
@@ -52,4 +52,9 @@ android {
         disable += setOf("ExpiredTargetSdkVersion", "OldTargetApi")
         abortOnError = false
     }
+}
+
+dependencies {
+    // QR decoding for the in-app pairing scanner. 3.3.x: later versions use Java 8 APIs missing before Android 7.
+    implementation("com.google.zxing:core:3.3.3")
 }

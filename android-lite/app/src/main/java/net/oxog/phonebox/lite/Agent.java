@@ -26,7 +26,7 @@ import javax.net.ssl.SSLSocketFactory;
  * KitKat has no "adb reverse", so unlike the full app there is no USB route.
  */
 final class Agent {
-    static final String VERSION = "0.3.1";
+    static final String VERSION = "0.4.0";
 
     private final SharedPreferences prefs;
     private volatile int preferred = 0;
@@ -71,8 +71,9 @@ final class Agent {
     /** A random id for this device, so the agent lists it under Settings › Phones and can give it its own settings. */
     String deviceId() {
         String id = prefs.getString("device", null);
-        if (id == null) {
-            id = UUID.randomUUID().toString();
+        // the agent accepts up to 32 letters and digits (a UUID without its dashes)
+        if (id == null || id.length() > 32 || id.contains("-")) {
+            id = UUID.randomUUID().toString().replace("-", "");
             prefs.edit().putString("device", id).commit();
         }
         return id;

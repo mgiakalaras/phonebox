@@ -33,7 +33,7 @@ computer (Open-Meteo, fetched by the tablet).
 1. Download `PhoneBoxLite.apk` from the latest `lite-v*` release and install it on the device.
    Turn on *Settings › Security › Unknown sources* first.
 2. On the computer: PhoneBox settings → turn on **Wi-Fi access** → **Pair a phone over Wi-Fi**.
-3. On the device, either open the pairing link ("Copy the link" and send it to yourself), paste it into Lite,
+3. On the device, tap **Scan the QR code** and point the camera at the right-hand QR code. Or open the pairing link ("Copy the link" and send it to yourself), paste it into Lite,
    or type the address, port and code from the link (`h=`, `port=`, `c=`).
 4. Confirm that the 8-character check code matches the one on the computer.
 
