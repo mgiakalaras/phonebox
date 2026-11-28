@@ -8,7 +8,7 @@ It talks to the **same desktop agent** over Wi-Fi. Nothing changes on the comput
 
 ## What it shows
 
-Five dashboards; swipe left or right to change:
+Seven dashboards; swipe left or right to change:
 
 - **Overview**: clock and date, weather, CPU / GPU / RAM (with disks) / network with live charts, Now Playing
 - **Big Clock**: a clock as big as the screen, the date, the weather and the current song
@@ -16,6 +16,12 @@ Five dashboards; swipe left or right to change:
 - **Music**: big album art and big previous / play-pause / next buttons
 - **AI**: the usage limits of your Claude / Codex subscriptions (with when they reset and whether you are ahead of an
   even pace) and the coding sessions running on the computer
+- **Gaming & Stream**: the GPU in detail (load, temperatures, power, fan, clock, VRAM), CPU, ping with a chart, OBS
+  (live and recording timers, scene, mic, scene buttons) and Discord (voice channel, who is muted, mute / deafen).
+  Buttons appear only where PhoneBox's settings allow control, as in the full app.
+- **Weather**: now (feels like, humidity, wind, sunrise / sunset), a 10-day forecast with each day's low–high on a
+  common scale and the chance of rain, and the Moon: tonight's phase drawn, how much is lit, and the dates of the next
+  new, first quarter, full and last quarter moons
 
 Seven themes: Midnight, AMOLED Black, Nyx, Tech (HUD brackets, monospace), Cyberpunk (cut corners, neon),
 Terminal and Light, each with its own background (HUD grid, synthwave floor, CRT scanlines, stars…). Backgrounds and

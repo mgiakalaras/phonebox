@@ -43,8 +43,8 @@ import java.util.concurrent.Executors;
  */
 public final class MainActivity extends Activity implements StreamClient.Listener {
     private static final long WEATHER_EVERY_MS = 15 * 60_000L;
-    static final int OVERVIEW = 0, CLOCK = 1, MONITOR = 2, MUSIC = 3, AI = 4;
-    static final String[] DASHBOARDS = { "Overview", "Big Clock", "PC Monitor", "Music", "AI" };
+    static final int OVERVIEW = 0, CLOCK = 1, MONITOR = 2, MUSIC = 3, AI = 4, GAMING = 5, WEATHER = 6;
+    static final String[] DASHBOARDS = { "Overview", "Big Clock", "PC Monitor", "Music", "AI", "Gaming & Stream", "Weather" };
     static final String[] SIZES = { "Small", "Normal", "Large" };
     static final float[] SCALES = { 0.76f, 0.88f, 1.0f };
 
@@ -69,7 +69,12 @@ public final class MainActivity extends Activity implements StreamClient.Listene
 
     // data, kept across rebuilds (rotation, theme and dashboard changes)
     private JSONObject lastState;
-    private final History hCpu = new History(), hGpu = new History(), hRam = new History(), hNet = new History();
+    private final History hCpu = new History(), hGpu = new History(), hRam = new History(), hNet = new History(), hPing = new History();
+
+    // Gaming & Stream dashboard: OBS and Discord (polled while it is on screen)
+    private JSONObject obsData, discordData;
+    private long lastStreamPoll;
+    private boolean streamPolling;
     private Weather.Now weather;
     private boolean weatherFailed, weatherLoading;
     private long weatherFor, lastWeatherTry;
@@ -110,6 +115,16 @@ public final class MainActivity extends Activity implements StreamClient.Listene
     private AiViews.Limits limitsView;
     private AiViews.Sessions sessionsView;
     private TextView sessionsTitle;
+    // Gaming & Stream
+    private TextView gpuDetail, obsLive, obsRec, obsInfo, dcChannel, dcSelf;
+    private Tile ping;
+    private LinearLayout obsButtons, dcButtons;
+    private String obsButtonsKey = "", dcButtonsKey = "";
+    private ExtraViews.Members dcMembers;
+    // Weather
+    private ExtraViews.Forecast forecast;
+    private ExtraViews.MoonView moonView;
+    private TextView wxSun, moonName, moonInfo;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -195,6 +210,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         if (nightActive) nightDashboard = d; else ui.edit().putInt("dash", d).commit();
         build();
         if (d == AI) fetchQuotas(false);
+        if (d == GAMING) pollStream(false);
     }
 
     private boolean nightOn() { return ui.getBoolean("night", false); }
@@ -240,6 +256,14 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         limitsView = null;
         sessionsView = null;
         sessionsTitle = null;
+        gpuDetail = obsLive = obsRec = obsInfo = dcChannel = dcSelf = null;
+        ping = null;
+        obsButtons = dcButtons = null;
+        obsButtonsKey = dcButtonsKey = "";
+        dcMembers = null;
+        forecast = null;
+        moonView = null;
+        wxSun = moonName = moonInfo = null;
     }
 
     private void build() {
@@ -254,6 +278,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             case MONITOR: root = buildMonitor(land); break;
             case MUSIC: root = buildMusic(land); break;
             case AI: root = buildAi(land); break;
+            case GAMING: root = buildGaming(land); break;
+            case WEATHER: root = buildWeather(land); break;
             default: root = buildOverview(land); break;
         }
         getWindow().getDecorView().setBackgroundColor(Views.T.bg);
@@ -264,6 +290,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         if (lastState != null) renderState(lastState, false); else renderEmpty();
         if (artView != null && art != null) artView.setImageBitmap(art);
         renderAi();
+        renderStream();
+        renderMoon();
     }
 
     private LinearLayout page(Context c) {
@@ -664,6 +692,297 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         });
     }
 
+    // --- Gaming & Stream: the GPU in detail, CPU, ping, OBS and Discord
+
+    private View buildGaming(boolean land) {
+        Context c = this;
+        Theme t = Views.T;
+        int gap = Views.dp(c, 12);
+        LinearLayout root = page(c);
+        float inner = screenW() - 2 * gap;
+        float colW = land ? (inner - 2 * gap) / 3.3f : (inner - gap) / 2f;
+
+        gpu = new Tile(c, "GPU", fitSp("100%", colW * 1.3f - Views.dp(c, 28), 40, true));
+        gpuDetail = Views.text(c, 12, t.muted, false);
+        gpuDetail.setSingleLine(false);
+        gpuDetail.setMaxLines(3);
+        gpuDetail.setLineSpacing(0, 1.2f);
+        gpuDetail.setPadding(0, Views.dp(c, 4), 0, 0);
+        gpu.card.addView(gpuDetail);
+        gpu.chart(c, hGpu, t.gpu, t.track, 100, 0);
+        cpu = new Tile(c, "CPU", fitSp("100%", colW - Views.dp(c, 28), 40, true));
+        cpu.chart(c, hCpu, t.cpu, t.track, 100, 0);
+        ping = new Tile(c, "Ping", fitSp("999 ms", colW - Views.dp(c, 28), 40, true));
+        ping.chart(c, hPing, t.down, t.track, 0, 50);
+
+        LinearLayout obs = Views.card(c, "OBS");
+        obsLive = Views.text(c, 22, t.text, true);
+        obsLive.setPadding(0, Views.dp(c, 8), 0, Views.dp(c, 2));
+        obsRec = Views.text(c, 15, t.muted, false);
+        obsInfo = Views.text(c, 13, t.muted, false);
+        obsInfo.setSingleLine(false);
+        obsInfo.setMaxLines(2);
+        obsInfo.setPadding(0, Views.dp(c, 4), 0, 0);
+        obsButtons = Views.row(c, 0);
+        obs.addView(obsLive);
+        obs.addView(obsRec);
+        obs.addView(obsInfo);
+        obs.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
+        obs.addView(scrollRow(c, obsButtons), wrap());
+
+        LinearLayout dc = Views.card(c, "Discord");
+        dcChannel = Views.text(c, 16, t.text, true);
+        dcChannel.setPadding(0, Views.dp(c, 8), 0, Views.dp(c, 2));
+        dcSelf = Views.text(c, 13, t.muted, false);
+        dcMembers = new ExtraViews.Members(c);
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        ml.topMargin = Views.dp(c, 6);
+        dcButtons = Views.row(c, 0);
+        dc.addView(dcChannel);
+        dc.addView(dcSelf);
+        dc.addView(dcMembers, ml);
+        dc.addView(dcButtons, wrap());
+
+        if (land) {
+            LinearLayout top = Views.row(c, 0), bottom = Views.row(c, 0);
+            add(top, gpu.card, 1.3f, true, gap);
+            add(top, cpu.card, 1f, true, gap);
+            add(top, ping.card, 1f, true, 0);
+            add(bottom, obs, 1.15f, true, gap);
+            add(bottom, dc, 1f, true, 0);
+            add(root, top, 1.15f, false, gap);
+            add(root, bottom, 1f, false, 0);
+        } else {
+            LinearLayout r1 = Views.row(c, 0);
+            add(r1, cpu.card, 1, true, gap);
+            add(r1, ping.card, 1, true, 0);
+            add(root, gpu.card, 1.2f, false, gap);
+            add(root, r1, 1f, false, gap);
+            add(root, obs, 1f, false, gap);
+            add(root, dc, 1.1f, false, 0);
+        }
+        root.addView(statusRow(c, false), wrap());
+        return root;
+    }
+
+    private static View scrollRow(Context c, LinearLayout row) {
+        android.widget.HorizontalScrollView sv = new android.widget.HorizontalScrollView(c);
+        sv.setHorizontalScrollBarEnabled(false);
+        sv.addView(row);
+        return sv;
+    }
+
+    private void pollStream(boolean onlyIfDue) {
+        long now = System.currentTimeMillis();
+        if (streamPolling || (onlyIfDue && now - lastStreamPoll < 2000)) return;
+        streamPolling = true;
+        lastStreamPoll = now;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                JSONObject o = null, d = null;
+                try { o = new JSONObject(agent.getText("/api/obs")); } catch (Exception ignored) {}
+                try { d = new JSONObject(agent.getText("/api/discord")); } catch (Exception ignored) {}
+                final JSONObject obs = o, dc = d;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        streamPolling = false;
+                        if (obs != null) obsData = obs;
+                        if (dc != null) discordData = dc;
+                        renderStream();
+                    }
+                });
+            }
+        });
+    }
+
+    private TextView chip(String text, boolean on, final String path) {
+        TextView b = ExtraViews.chip(this, text, on);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                send(path);
+                main.postDelayed(new Runnable() { @Override public void run() { pollStream(false); } }, 600);
+            }
+        });
+        return b;
+    }
+
+    private void addChip(LinearLayout row, TextView chip) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = Views.dp(this, 8);
+        row.addView(chip, lp);
+    }
+
+    private static String hms(long ms) {
+        long s = Math.max(0, ms / 1000);
+        return String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
+    }
+
+    private void renderStream() {
+        Theme t = Views.T;
+        if (obsLive != null) {
+            JSONObject snap = obsData == null ? null : obsData.optJSONObject("snapshot");
+            boolean enabled = obsData != null && obsData.optBoolean("enabled", false);
+            boolean control = obsData != null && obsData.optBoolean("control", false);
+            if (obsData == null) {
+                obsLive.setText("…"); obsRec.setText(""); obsInfo.setText("");
+            } else if (!enabled) {
+                obsLive.setTextColor(t.muted);
+                obsLive.setText("Off");
+                obsRec.setText("");
+                obsInfo.setText("Turn on OBS in PhoneBox's settings on the computer.");
+            } else if (snap == null || !snap.optBoolean("connected", false)) {
+                obsLive.setTextColor(t.muted);
+                obsLive.setText("Not connected");
+                obsRec.setText("");
+                String err = snap == null || snap.isNull("error") ? "" : snap.optString("error", "");
+                obsInfo.setText(err.length() > 0 ? err : "Is OBS running, with its WebSocket server on?");
+            } else {
+                boolean live = snap.optBoolean("streaming", false), rec = snap.optBoolean("recording", false);
+                obsLive.setTextColor(live ? t.bad : t.muted);
+                obsLive.setText(live ? "● LIVE  " + hms(snap.optLong("streamMs", 0)) : "Offline");
+                obsRec.setTextColor(rec ? t.bad : t.muted);
+                obsRec.setText(rec ? (snap.optBoolean("recordPaused", false) ? "REC paused  " : "● REC  ") + hms(snap.optLong("recordMs", 0)) : "Not recording");
+                String scene = snap.isNull("scene") ? "" : snap.optString("scene", "");
+                Object mic = snap.opt("micMuted");
+                String micText = mic instanceof Boolean ? ((Boolean) mic ? "Mic muted" : "Mic on") : "";
+                obsInfo.setText(join(scene.length() > 0 ? "Scene: " + scene : "", micText));
+                JSONArray scenes = snap.optJSONArray("scenes");
+                String key = control + "|" + scene + "|" + mic + "|" + rec + "|" + (scenes == null ? "" : scenes.toString());
+                if (!key.equals(obsButtonsKey)) {
+                    obsButtonsKey = key;
+                    obsButtons.removeAllViews();
+                    if (control) {
+                        if (mic instanceof Boolean) addChip(obsButtons, chip((Boolean) mic ? "Unmute mic" : "Mute mic", (Boolean) mic, "/api/obs/mic"));
+                        addChip(obsButtons, chip(rec ? "Stop rec" : "Record", rec, "/api/obs/record"));
+                        if (scenes != null) for (int i = 0; i < scenes.length() && i < 8; i++) {
+                            String sc = scenes.optString(i);
+                            addChip(obsButtons, chip(sc, sc.equals(scene), "/api/obs/scene?scene=" + android.net.Uri.encode(sc)));
+                        }
+                    }
+                }
+            }
+        }
+        if (dcChannel != null) {
+            JSONObject snap = discordData == null ? null : discordData.optJSONObject("snapshot");
+            boolean enabled = discordData != null && discordData.optBoolean("enabled", false);
+            boolean control = discordData != null && discordData.optBoolean("control", false);
+            if (discordData == null) {
+                dcChannel.setText("…"); dcSelf.setText(""); dcMembers.set(null);
+            } else if (!enabled) {
+                dcChannel.setText("Off");
+                dcSelf.setText("Turn on Discord in PhoneBox's settings on the computer.");
+                dcMembers.set(null);
+            } else if (snap == null || !snap.optBoolean("connected", false)) {
+                dcChannel.setText("Not connected");
+                String err = snap == null || snap.isNull("error") ? "" : snap.optString("error", "");
+                dcSelf.setText(err.length() > 0 ? err : "Is the Discord app running on the computer?");
+                dcMembers.set(null);
+            } else {
+                String ch = snap.isNull("channelName") ? "" : snap.optString("channelName", "");
+                boolean muted = snap.optBoolean("muted", false), deaf = snap.optBoolean("deafened", false);
+                dcChannel.setText(ch.length() > 0 ? ch : "Not in a voice channel");
+                String me = snap.isNull("user") ? "You" : snap.optString("user", "You");
+                dcSelf.setText(me + (deaf ? " · deafened" : muted ? " · muted" : ""));
+                dcMembers.set(snap.optJSONArray("members"));
+                String key = control + "|" + muted + "|" + deaf + "|" + (ch.length() > 0);
+                if (!key.equals(dcButtonsKey)) {
+                    dcButtonsKey = key;
+                    dcButtons.removeAllViews();
+                    if (control) {
+                        addChip(dcButtons, chip(muted ? "Unmute" : "Mute", muted, "/api/discord/mute"));
+                        addChip(dcButtons, chip(deaf ? "Undeafen" : "Deafen", deaf, "/api/discord/deafen"));
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Weather: now, 10 days, the Moon
+
+    private View buildWeather(boolean land) {
+        Context c = this;
+        Theme t = Views.T;
+        int gap = Views.dp(c, 12);
+        LinearLayout root = page(c);
+
+        LinearLayout now = Views.card(c, null);
+        LinearLayout top = Views.row(c, 0);
+        top.addView(weatherIcon(c, 76, t.card));
+        top.addView(weatherText(c, 46), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        now.addView(top);
+        wxSun = Views.text(c, 13, t.muted, false);
+        wxSun.setSingleLine(false);
+        wxSun.setMaxLines(3);
+        wxSun.setLineSpacing(0, 1.25f);
+        wxSun.setPadding(0, Views.dp(c, 10), 0, 0);
+        now.addView(wxSun);
+
+        LinearLayout moon = Views.card(c, "Moon");
+        LinearLayout mrow = Views.row(c, 0);
+        moonView = new ExtraViews.MoonView(c, 88);
+        LinearLayout mtext = new LinearLayout(c);
+        mtext.setOrientation(LinearLayout.VERTICAL);
+        mtext.setPadding(Views.dp(c, 14), 0, 0, 0);
+        moonName = Views.text(c, 17, t.text, true);
+        moonInfo = Views.text(c, 12, t.muted, false);
+        moonInfo.setSingleLine(false);
+        moonInfo.setMaxLines(6);
+        moonInfo.setLineSpacing(0, 1.25f);
+        moonInfo.setPadding(0, Views.dp(c, 6), 0, 0);
+        mtext.addView(moonName);
+        mtext.addView(moonInfo);
+        mrow.addView(moonView);
+        mrow.addView(mtext, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams mrl = wrap();
+        mrl.topMargin = Views.dp(c, 8);
+        moon.addView(mrow, mrl);
+
+        LinearLayout days = Views.card(c, "10 days");
+        forecast = new ExtraViews.Forecast(c);
+        LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        fl.topMargin = Views.dp(c, 8);
+        days.addView(forecast, fl);
+
+        if (land) {
+            LinearLayout body = Views.row(c, 0);
+            LinearLayout left = new LinearLayout(c);
+            left.setOrientation(LinearLayout.VERTICAL);
+            add(left, now, 1f, false, gap);
+            add(left, moon, 1f, false, 0);
+            add(body, left, 1f, true, gap);
+            add(body, days, 1.55f, true, 0);
+            add(root, body, 1, false, 0);
+        } else {
+            add(root, now, 1f, false, gap);
+            add(root, days, 2.2f, false, gap);
+            add(root, moon, 1f, false, 0);
+        }
+        root.addView(statusRow(c, false), wrap());
+        return root;
+    }
+
+    private void renderMoon() {
+        if (moonView == null) return;
+        long now = System.currentTimeMillis();
+        double f = Moon.fraction(now);
+        moonView.set(f);
+        moonName.setText(Moon.NAMES[Moon.phaseIndex(f)]);
+        StringBuilder sb = new StringBuilder();
+        sb.append(Math.round(Moon.illumination(f) * 100)).append("% lit · ").append(Math.round(Moon.ageDays(f))).append(" days old");
+        final double[] targets = { 0, 0.25, 0.5, 0.75 };
+        final String[] names = { "New moon", "First quarter", "Full moon", "Last quarter" };
+        long[] when = new long[4];
+        Integer[] order = { 0, 1, 2, 3 };
+        for (int i = 0; i < 4; i++) when[i] = Moon.next(targets[i], now);
+        final long[] w = when;
+        java.util.Arrays.sort(order, new java.util.Comparator<Integer>() {
+            @Override public int compare(Integer a, Integer b) { return Long.compare(w[a], w[b]); }
+        });
+        SimpleDateFormat fmt = new SimpleDateFormat("EEE d MMM", Locale.getDefault());
+        for (int i : order) sb.append("\n").append(names[i]).append("  ").append(fmt.format(new Date(when[i])));
+        moonInfo.setText(sb.toString());
+    }
+
     private View artBox(Context c) {
         FrameLayout box = new FrameLayout(c);
         box.setBackground(Views.rounded(c, Views.T.track, Math.min(10, Views.T.radiusDp)));
@@ -743,10 +1062,10 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                     String problem = null;
                     try {
                         int code = agent.post(path);
-                        if (code == 400) problem = "The computer couldn't control the player (no app it can control?)";
-                        else if (code != 200) problem = "Media button: the computer answered HTTP " + code;
+                        if (code == 400) problem = (path.startsWith("/api/media") ? "The computer couldn't control the player (no app it can control?)" : "The computer refused that button");
+                        else if (code != 200) problem = "Button: the computer answered HTTP " + code;
                     } catch (Throwable e) {
-                        problem = "Media button failed: " + e.getClass().getSimpleName() + " " + String.valueOf(e.getMessage());
+                        problem = "Button failed: " + e.getClass().getSimpleName() + " " + String.valueOf(e.getMessage());
                     }
                     final String msg = problem;
                     final String d = clockNow() + "  " + path + ": " + (problem == null ? "ok" : problem);
@@ -832,6 +1151,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             renderMediaTime();
             maybeRefreshWeather();
             checkNight();
+            if (dashboard() == GAMING) pollStream(true);
+            if (dashboard() == WEATHER && Calendar.getInstance().get(Calendar.SECOND) == 0) renderMoon();
             if (dashboard() == AI) {
                 fetchQuotas(true);
                 if (sessionsView != null) sessionsView.invalidate(); // "working 3 m" keeps counting
@@ -944,6 +1265,18 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         String range = weather.hi != null && weather.lo != null ? "↑" + Math.round(weather.hi) + "°  ↓" + Math.round(weather.lo) + "°" : "";
         wxRange.setText(city.length() > 0 ? (range.length() > 0 ? city + " · " + range : city) : range);
         wxFeels.setText("Feels like " + Math.round(weather.feels) + "°");
+        if (forecast != null) forecast.set(weather.days);
+        if (wxSun != null) {
+            StringBuilder sb = new StringBuilder();
+            if (weather.humidity != null) sb.append("Humidity ").append(Math.round(weather.humidity)).append("%");
+            if (weather.wind != null) sb.append(sb.length() > 0 ? "  ·  " : "").append("Wind ").append(Math.round(weather.wind)).append(" km/h");
+            if (!weather.days.isEmpty()) {
+                Weather.Day d0 = weather.days.get(0);
+                if (d0.rain != null) sb.append("\nRain ").append(d0.rain).append("%");
+                if (d0.sunrise != null && d0.sunset != null) sb.append(d0.rain != null ? "  ·  " : "\n").append("Sun ").append(d0.sunrise).append(" – ").append(d0.sunset);
+            }
+            wxSun.setText(sb.toString());
+        }
     }
 
     // ------------------------------------------------------------------ live data
@@ -1016,6 +1349,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             Double ramPct = used != null && total != null && total > 0 ? used / total * 100 : null;
             Double down = num(pc, "netDownBps"), up = num(pc, "netUpBps");
             if (fresh) {
+                Double pms = num(s.optJSONObject("ping"), "ms");
+                hPing.push(pms == null ? 0 : pms);
                 hCpu.push(cpuV == null ? 0 : cpuV);
                 hGpu.push(util == null ? 0 : util);
                 hRam.push(ramPct == null ? 0 : ramPct);
@@ -1052,6 +1387,30 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                 net.spark.invalidate();
             }
             if (disks != null) renderDisks(pc.optJSONArray("disks"), dashboard() == MONITOR);
+            if (gpuDetail != null) {
+                if (g != null) {
+                    StringBuilder sb = new StringBuilder();
+                    Double hs = num(g, "hotSpot"), pw = num(g, "power"), pl = num(g, "powerLimit"), fan = num(g, "fan"), clk = num(g, "clock"),
+                        vu = num(g, "vramUsed"), vt = num(g, "vramTotal"), mt = num(g, "memTemp");
+                    if (pw != null) sb.append("Power ").append(Math.round(pw)).append(pl != null && pl > 0 ? " / " + Math.round(pl) : "").append(" W");
+                    if (fan != null) sb.append(sb.length() > 0 ? "  ·  " : "").append("Fan ").append(Math.round(fan)).append("%");
+                    if (clk != null) sb.append(sb.length() > 0 ? "  ·  " : "").append(Math.round(clk)).append(" MHz");
+                    StringBuilder l2 = new StringBuilder();
+                    if (vu != null && vt != null && vt > 0) l2.append("VRAM ").append(Fmt.gb(vu, vt));
+                    if (hs != null) l2.append(l2.length() > 0 ? "  ·  " : "").append("Hot spot ").append(Math.round(hs)).append("°C");
+                    if (mt != null) l2.append(l2.length() > 0 ? "  ·  " : "").append("Memory ").append(Math.round(mt)).append("°C");
+                    gpuDetail.setText(sb + (l2.length() > 0 ? "\n" + l2 : ""));
+                } else {
+                    gpuDetail.setText("");
+                }
+            }
+            if (ping != null) {
+                JSONObject pj = s.optJSONObject("ping");
+                Double pms = num(pj, "ms");
+                ping.value.setText(pms == null ? "—" : Math.round(pms) + " ms");
+                ping.sub.setText(pj == null || pj.isNull("host") ? "" : pj.optString("host", ""));
+                ping.spark.invalidate();
+            }
             if (sysInfo != null) {
                 StringBuilder sb = new StringBuilder();
                 sb.append(agent.pcName());

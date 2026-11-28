@@ -23,7 +23,18 @@ final class Weather {
         int code;
         boolean day;
         Double hi, lo;
+        Double humidity, wind; // %, km/h
         long at;
+        final java.util.List<Day> days = new java.util.ArrayList<Day>();
+    }
+
+    /** One day of the 10-day forecast. */
+    static final class Day {
+        String date; // yyyy-MM-dd, in the place's time zone
+        int code;
+        Double max, min, wind;
+        Integer rain; // highest chance of rain that day, %
+        String sunrise, sunset; // "07:12"
     }
 
     private Weather() {}
@@ -31,8 +42,9 @@ final class Weather {
     static Now fetch(Context context, double lat, double lon) throws Exception {
         String q = String.format(Locale.US,
             "api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-                + "&current=temperature_2m,apparent_temperature,weather_code,is_day"
-                + "&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1", lat, lon);
+                + "&current=temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m"
+                + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
+                + "wind_speed_10m_max,sunrise,sunset&timezone=auto&forecast_days=10", lat, lon);
         String body;
         try {
             body = get("https://" + q, context);
@@ -46,14 +58,46 @@ final class Weather {
         n.feels = c.optDouble("apparent_temperature", n.temp);
         n.code = c.optInt("weather_code", -1);
         n.day = c.optInt("is_day", 1) == 1;
+        if (!c.isNull("relative_humidity_2m")) n.humidity = c.optDouble("relative_humidity_2m");
+        if (!c.isNull("wind_speed_10m")) n.wind = c.optDouble("wind_speed_10m");
         JSONObject d = j.optJSONObject("daily");
         if (d != null) {
-            JSONArray hi = d.optJSONArray("temperature_2m_max"), lo = d.optJSONArray("temperature_2m_min");
-            if (hi != null && hi.length() > 0 && !hi.isNull(0)) n.hi = hi.getDouble(0);
-            if (lo != null && lo.length() > 0 && !lo.isNull(0)) n.lo = lo.getDouble(0);
+            JSONArray time = d.optJSONArray("time"), codes = d.optJSONArray("weather_code"),
+                hi = d.optJSONArray("temperature_2m_max"), lo = d.optJSONArray("temperature_2m_min"),
+                rain = d.optJSONArray("precipitation_probability_max"), wind = d.optJSONArray("wind_speed_10m_max"),
+                rise = d.optJSONArray("sunrise"), set = d.optJSONArray("sunset");
+            int count = time == null ? 0 : time.length();
+            for (int i = 0; i < count; i++) {
+                Day day = new Day();
+                day.date = time.optString(i);
+                day.code = codes == null || codes.isNull(i) ? -1 : codes.optInt(i);
+                day.max = num(hi, i);
+                day.min = num(lo, i);
+                day.wind = num(wind, i);
+                Double r = num(rain, i);
+                day.rain = r == null ? null : (int) Math.round(r);
+                day.sunrise = clock(rise, i);
+                day.sunset = clock(set, i);
+                n.days.add(day);
+            }
+            if (!n.days.isEmpty()) { n.hi = n.days.get(0).max; n.lo = n.days.get(0).min; }
         }
         n.at = System.currentTimeMillis();
         return n;
+    }
+
+    private static Double num(JSONArray a, int i) {
+        if (a == null || i >= a.length() || a.isNull(i)) return null;
+        double v = a.optDouble(i, Double.NaN);
+        return Double.isNaN(v) ? null : v;
+    }
+
+    /** "2026-11-28T07:12" → "07:12". */
+    private static String clock(JSONArray a, int i) {
+        if (a == null || i >= a.length() || a.isNull(i)) return null;
+        String s = a.optString(i);
+        int t = s.indexOf('T');
+        return t >= 0 && s.length() >= t + 6 ? s.substring(t + 1, t + 6) : null;
     }
 
     private static String get(String url, Context context) throws IOException {
