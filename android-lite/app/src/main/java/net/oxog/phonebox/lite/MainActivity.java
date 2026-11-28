@@ -156,6 +156,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         io.shutdownNow();
         web.shutdownNow();
         controls.shutdownNow();
+        artLoader.shutdownNow();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
@@ -748,6 +749,8 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                         problem = "Media button failed: " + e.getClass().getSimpleName() + " " + String.valueOf(e.getMessage());
                     }
                     final String msg = problem;
+                    final String d = clockNow() + "  " + path + ": " + (problem == null ? "ok" : problem);
+                    main.post(new Runnable() { @Override public void run() { diagMedia = d; } });
                     if (msg != null) main.post(new Runnable() { @Override public void run() { showFlash(msg); } });
                 }
             });
@@ -865,8 +868,9 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             @Override public void run() {
                 try {
                     final JSONObject j = new JSONObject(agent.getText("/api/config"));
-                    main.post(new Runnable() { @Override public void run() { applyConfig(j); } });
-                } catch (Exception ignored) {
+                    main.post(new Runnable() { @Override public void run() { diagConfig = clockNow() + "  ok"; applyConfig(j); } });
+                } catch (final Exception e) {
+                    main.post(new Runnable() { @Override public void run() { diagConfig = clockNow() + "  " + e.getClass().getSimpleName() + ": " + e.getMessage(); } });
                 }
             }
         });
@@ -1129,26 +1133,58 @@ public final class MainActivity extends Activity implements StreamClient.Listene
         }
     }
 
+    private int artTries;
+    private final ExecutorService artLoader = Executors.newSingleThreadExecutor();
+
+    // what the computer last answered, for Menu › Diagnostics
+    private String diagArt = "not asked yet", diagMedia = "no button pressed yet", diagConfig = "not asked yet";
+
+    private static String clockNow() { return new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()); }
+
+    /**
+     * Loads the album art for the track with this artId. The computer announces a new track a moment before it has
+     * the picture, so a missing picture is asked for again a few times.
+     */
     private void setArt(final int id) {
         if (id == artId) return;
         artId = id;
+        artTries = 0;
         if (id == 0) { art = null; if (artView != null) artView.setImageDrawable(null); return; }
-        io.execute(new Runnable() {
+        loadArt(id);
+    }
+
+    private void loadArt(final int id) {
+        artTries++;
+        artLoader.execute(new Runnable() {
             @Override public void run() {
                 Bitmap b = null;
+                String what;
                 try {
-                    byte[] bytes = agent.getBytes("/api/art?v=" + id, 4 * 1024 * 1024);
-                    // big enough for the Music dashboard, still small for this device's memory
-                    if (bytes != null) b = decode(bytes, Views.dp(MainActivity.this, 300));
-                } catch (Throwable ignored) {
-                    // no picture this time; the next track tries again
+                    byte[] bytes = agent.getBytes("/api/art?v=" + id + "&t=" + artTries, 4 * 1024 * 1024);
+                    if (bytes == null) {
+                        what = "no picture yet (HTTP 404)";
+                    } else {
+                        // big enough for the Music dashboard, still small for this device's memory
+                        b = decode(bytes, Views.dp(MainActivity.this, 300));
+                        what = b != null ? "ok, " + (bytes.length / 1024) + " KB" : "got " + bytes.length + " bytes that are not a picture";
+                    }
+                } catch (Throwable e) {
+                    what = e.getClass().getSimpleName() + ": " + e.getMessage();
                 }
                 final Bitmap got = b;
+                final String result = what;
                 main.post(new Runnable() {
                     @Override public void run() {
+                        diagArt = clockNow() + "  track " + id + ", try " + artTries + ": " + result;
                         if (artId != id) return; // a newer track already
-                        art = got;
-                        if (artView != null) artView.setImageBitmap(got);
+                        if (got != null) {
+                            art = got;
+                            if (artView != null) artView.setImageBitmap(got);
+                        } else if (artTries < 6) {
+                            main.postDelayed(new Runnable() {
+                                @Override public void run() { if (artId == id) loadArt(id); }
+                            }, 2500L * artTries);
+                        }
                     }
                 });
             }
@@ -1215,6 +1251,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
             "Connected to " + agent.pcName() + " (" + agent.currentHost() + ")",
             "Pair with another computer",
             "Forget this computer",
+            "Diagnostics",
             "PhoneBox Lite " + Agent.VERSION,
         };
         dialog().setItems(items, new DialogInterface.OnClickListener() {
@@ -1227,6 +1264,7 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                     case 4: ui.edit().putBoolean("boot", !boot).commit(); break;
                     case 6: startActivity(new Intent(MainActivity.this, PairActivity.class)); break;
                     case 7: confirmForget(); break;
+                    case 8: showDiagnostics(); break;
                     default: break;
                 }
             }
@@ -1258,6 +1296,21 @@ public final class MainActivity extends Activity implements StreamClient.Listene
                 showDashboard(which);
             }
         }).setOnDismissListener(backToFullScreen).show();
+    }
+
+    private void showDiagnostics() {
+        JSONObject m = lastState == null ? null : lastState.optJSONObject("media");
+        String media = m == null ? "nothing playing"
+            : m.optString("app", "?") + ", artId " + m.optInt("artId", 0) + ", playing " + m.optBoolean("playing", false);
+        String text = "Computer: " + agent.pcName() + " at " + agent.currentHost()
+            + "\nConnection: " + (online ? "live" : offlineDetail)
+            + "\nNow playing: " + media
+            + "\n\nAlbum art: " + diagArt
+            + "\nMedia buttons: " + diagMedia
+            + "\nSettings: " + diagConfig
+            + "\n\nAndroid " + android.os.Build.VERSION.RELEASE + ", " + Agent.model() + ", PhoneBox Lite " + Agent.VERSION;
+        dialog().setTitle("Diagnostics").setMessage(text).setPositiveButton("OK", null)
+            .setOnDismissListener(backToFullScreen).show();
     }
 
     private void pickSize() {

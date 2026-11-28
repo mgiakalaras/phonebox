@@ -12,8 +12,8 @@ android {
         applicationId = "net.oxog.phonebox.lite"
         minSdk = 19
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.3.1"
     }
 
     // A fixed signing key (GitHub secrets LITE_KEYSTORE_B64 / LITE_KEYSTORE_PASSWORD, decoded by the workflow), so
